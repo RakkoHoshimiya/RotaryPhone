@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "comment": "The one allowed shape of a Harness job container. The runner reads this file, it never takes container flags from a project, an operator or an agent. Anything not written here cannot be asked for at runtime.",
+  "image": {
+    "ref": "rotaryphone/harness-host",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "user": "1001:1001",
+  "network": "none",
+  "readOnlyRoot": true,
+  "init": true,
+  "noNewPrivileges": true,
+  "capDrop": ["ALL"],
+  "stopGraceSeconds": 2,
+  "labels": {
+    "managedBy": "rotaryphone-runner",
+    "profile": "harness-job-v1"
+  },
+  "resources": {
+    "memoryMb": 2048,
+    "cpus": 2,
+    "pidsLimit": 512
+  },
+  "tmpfs": [
+    { "path": "/tmp", "sizeMb": 128, "noexec": true },
+    { "path": "/run", "sizeMb": 16, "noexec": true }
+  ],
+  "allowedMountRoots": ["/var/lib/rotaryphone/runs", "/var/lib/rotaryphone/mirrors"],
+  "forbiddenHostPaths": [
+    "/var/run/docker.sock",
+    "/run/docker.sock",
+    "/home",
+    "/root",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/var/lib/rotaryphone/credentials",
+    "/var/lib/rotaryphone/.credentials.yaml"
+  ]
+}
