@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ES2022",
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": false,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": [
+      "node",
+      "vitest/globals",
+      "@testing-library/jest-dom"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@rotaryphone/contracts": [
+        "packages/contracts/src/index.ts"
+      ],
+      "@rotaryphone/domain": [
+        "packages/domain/src/index.ts"
+      ],
+      "@rotaryphone/api": [
+        "apps/api/src/app.ts"
+      ],
+      "@rotaryphone/api/work-orders/draft": [
+        "apps/api/src/work-orders/draft.ts"
+      ],
+      "@rotaryphone/api/work-orders/query": [
+        "apps/api/src/work-orders/query.ts"
+      ],
+      "@rotaryphone/contracts/documents/implementation-card": [
+        "packages/contracts/src/documents/implementation-card.ts"
+      ],
+      "@rotaryphone/contracts/reporting/result": [
+        "packages/contracts/src/reporting/result.ts"
+      ],
+      "@rotaryphone/contracts/quality/verification-result": [
+        "packages/contracts/src/quality/verification-result.ts"
+      ],
+      "@rotaryphone/api/*": [
+        "apps/api/src/*"
+      ],
+      "@rotaryphone/coordinator": [
+        "apps/coordinator/src/dispatch-cycle.ts"
+      ],
+      "@rotaryphone/coordinator/main": [
+        "apps/coordinator/src/main.ts"
+      ],
+      "@rotaryphone/coordinator/*": [
+        "apps/coordinator/src/*"
+      ],
+      "@rotaryphone/runner": [
+        "apps/runner/src/index.ts"
+      ],
+      "@rotaryphone/runner/git/mirror": [
+        "apps/runner/src/git/mirror.ts"
+      ],
+      "@rotaryphone/runner/git/workspace": [
+        "apps/runner/src/git/workspace.ts"
+      ],
+      "@rotaryphone/runner/git/changes": [
+        "apps/runner/src/git/changes.ts"
+      ],
+      "@rotaryphone/runner/git/seal-candidate": [
+        "apps/runner/src/git/seal-candidate.ts"
+      ],
+      "@rotaryphone/runner/quality/independent-test": [
+        "apps/runner/src/quality/independent-test.ts"
+      ],
+      "@rotaryphone/runner/supervisor/oci": [
+        "apps/runner/src/supervisor/oci.ts"
+      ],
+      "@rotaryphone/runner/reporting/report-clock": [
+        "apps/runner/src/reporting/report-clock.ts"
+      ],
+      "@rotaryphone/runner/reporting/result": [
+        "apps/runner/src/reporting/result.ts"
+      ],
+      "@rotaryphone/runner/supervisor/watchdog": [
+        "apps/runner/src/supervisor/watchdog.ts"
+      ],
+      "@rotaryphone/runner/*": [
+        "apps/runner/src/*"
+      ],
+      "@rotaryphone/web/features/feature-edit": [
+        "apps/web/src/features/feature-edit.tsx"
+      ],
+      "@rotaryphone/web/features/feature-list": [
+        "apps/web/src/features/feature-list.tsx"
+      ],
+      "@rotaryphone/web/features/feature-detail": [
+        "apps/web/src/features/feature-detail.tsx"
+      ],
+      "@rotaryphone/web/documents/document-editor": [
+        "apps/web/src/documents/document-editor.tsx"
+      ],
+      "@rotaryphone/web/documents/review-actions": [
+        "apps/web/src/documents/review-actions.tsx"
+      ],
+      "@rotaryphone/web/documents/document-reader": [
+        "apps/web/src/documents/document-reader.tsx"
+      ],
+      "@rotaryphone/web/packages/package-editor": [
+        "apps/web/src/packages/package-editor.tsx"
+      ],
+      "@rotaryphone/web/harness/instances-page": [
+        "apps/web/src/harness/instances-page.tsx"
+      ],
+      "@rotaryphone/web/packages/freeze-action": [
+        "apps/web/src/packages/freeze-action.tsx"
+      ],
+      "@rotaryphone/web/scheduling/plan-editor": [
+        "apps/web/src/scheduling/plan-editor.tsx"
+      ],
+      "@rotaryphone/web/scheduling/schedule-page": [
+        "apps/web/src/scheduling/schedule-page.tsx"
+      ],
+      "@rotaryphone/web/features/implementation-card": [
+        "apps/web/src/features/implementation-card.tsx"
+      ],
+      "@rotaryphone/web/features/schedule-card": [
+        "apps/web/src/features/schedule-card.tsx"
+      ],
+      "@rotaryphone/web/quality/acceptance-page": [
+        "apps/web/src/quality/acceptance-page.tsx"
+      ],
+      "@rotaryphone/web/quality/sign-acceptance-action": [
+        "apps/web/src/quality/sign-acceptance-action.tsx"
+      ],
+      "@rotaryphone/web/work-orders/draft-editor": [
+        "apps/web/src/work-orders/draft-editor.tsx"
+      ],
+      "@rotaryphone/web/work-orders/harness-picker": [
+        "apps/web/src/work-orders/harness-picker.tsx"
+      ],
+      "@rotaryphone/web/work-orders/human-start-action": [
+        "apps/web/src/work-orders/human-start-action.tsx"
+      ],
+      "@rotaryphone/web/work-orders/human-progress-form": [
+        "apps/web/src/work-orders/human-progress-form.tsx"
+      ],
+      "@rotaryphone/web/work-orders/human-submit-form": [
+        "apps/web/src/work-orders/human-submit-form.tsx"
+      ],
+      "@rotaryphone/web/work-orders/dispatch-action": [
+        "apps/web/src/work-orders/dispatch-action.tsx"
+      ],
+      "@rotaryphone/web/work-orders/board": [
+        "apps/web/src/work-orders/board.tsx"
+      ],
+      "@rotaryphone/web/work-orders/cancel-action": [
+        "apps/web/src/work-orders/cancel-action.tsx"
+      ],
+      "@rotaryphone/web/work-orders/retry-action": [
+        "apps/web/src/work-orders/retry-action.tsx"
+      ],
+      "@rotaryphone/web/work-orders/detail": [
+        "apps/web/src/work-orders/detail.tsx"
+      ],
+      "@rotaryphone/web/work-orders/review-actions": [
+        "apps/web/src/work-orders/review-actions.tsx"
+      ],
+      "@rotaryphone/web/quality/integrate-action": [
+        "apps/web/src/quality/integrate-action.tsx"
+      ],
+      "@rotaryphone/web/wiring/project-pages": [
+        "apps/web/src/wiring/project-pages.tsx"
+      ],
+      "@rotaryphone/web/wiring/work-order-pages": [
+        "apps/web/src/wiring/work-order-pages.tsx"
+      ],
+      "@rotaryphone/web/wiring/routes": [
+        "apps/web/src/wiring/routes.tsx"
+      ],
+      "@rotaryphone/web/main": [
+        "apps/web/src/main.tsx"
+      ],
+      "@rotaryphone/web/runs/permission-prompt": [
+        "apps/web/src/runs/permission-prompt.tsx"
+      ],
+      "@rotaryphone/web/projects/member-admin": [
+        "apps/web/src/projects/member-admin.tsx"
+      ],
+      "@rotaryphone/web/milestones/milestone-edit": [
+        "apps/web/src/milestones/milestone-edit.tsx"
+      ],
+      "@rotaryphone/web/projects/project-create": [
+        "apps/web/src/projects/project-create.tsx"
+      ],
+      "@rotaryphone/web/projects/project-list": [
+        "apps/web/src/projects/project-list.tsx"
+      ],
+      "@rotaryphone/web/projects/project-overview": [
+        "apps/web/src/projects/project-overview.tsx"
+      ],
+      "@rotaryphone/web/use-project-events": [
+        "apps/web/src/lib/use-project-events.ts"
+      ],
+      "@rotaryphone/web/http": [
+        "apps/web/src/lib/http.ts"
+      ],
+      "@rotaryphone/web": [
+        "apps/web/src/shell.tsx"
+      ],
+      "@rotaryphone/runner/runtime/journal": [
+        "apps/runner/src/runtime/journal.ts"
+      ],
+      "@rotaryphone/runner/runtime/task-manifest": [
+        "apps/runner/src/runtime/task-manifest.ts"
+      ]
+    },
+    "noEmit": true
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "apps/*/src/**/*.ts",
+    "apps/*/src/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "vitest.config.ts"
+  ]
+}

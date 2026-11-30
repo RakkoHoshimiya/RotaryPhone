@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 构建产物
+dist/
+build/
+*.tsbuildinfo
+
+# 运行期数据
+var/
+*.log
+.env
+.env.*
+!.env.example
+
+# 备份与制品
+backups/
+artifacts/
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
