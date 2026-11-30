@@ -1,0 +1,59 @@
+{
+  "name": "@rotaryphone/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/shell.tsx",
+    "./http": "./src/lib/http.ts",
+    "./use-project-events": "./src/lib/use-project-events.ts",
+    "./projects/project-list": "./src/projects/project-list.tsx",
+    "./projects/project-overview": "./src/projects/project-overview.tsx",
+    "./projects/project-create": "./src/projects/project-create.tsx",
+    "./milestones/milestone-edit": "./src/milestones/milestone-edit.tsx",
+    "./projects/member-admin": "./src/projects/member-admin.tsx",
+    "./features/feature-edit": "./src/features/feature-edit.tsx",
+    "./features/feature-list": "./src/features/feature-list.tsx",
+    "./features/feature-detail": "./src/features/feature-detail.tsx",
+    "./documents/document-editor": "./src/documents/document-editor.tsx",
+    "./documents/review-actions": "./src/documents/review-actions.tsx",
+    "./documents/document-reader": "./src/documents/document-reader.tsx",
+    "./work-orders/draft-editor": "./src/work-orders/draft-editor.tsx",
+    "./work-orders/harness-picker": "./src/work-orders/harness-picker.tsx",
+    "./work-orders/human-start-action": "./src/work-orders/human-start-action.tsx",
+    "./work-orders/human-progress-form": "./src/work-orders/human-progress-form.tsx",
+    "./work-orders/dispatch-action": "./src/work-orders/dispatch-action.tsx",
+    "./work-orders/board": "./src/work-orders/board.tsx",
+    "./work-orders/cancel-action": "./src/work-orders/cancel-action.tsx",
+    "./work-orders/retry-action": "./src/work-orders/retry-action.tsx",
+    "./packages/package-editor": "./src/packages/package-editor.tsx",
+    "./harness/instances-page": "./src/harness/instances-page.tsx",
+    "./packages/freeze-action": "./src/packages/freeze-action.tsx",
+    "./scheduling/plan-editor": "./src/scheduling/plan-editor.tsx",
+    "./scheduling/schedule-page": "./src/scheduling/schedule-page.tsx",
+    "./features/schedule-card": "./src/features/schedule-card.tsx",
+    "./runs/permission-prompt": "./src/runs/permission-prompt.tsx",
+    "./wiring/project-pages": "./src/wiring/project-pages.tsx",
+    "./wiring/work-order-pages": "./src/wiring/work-order-pages.tsx",
+    "./wiring/routes": "./src/wiring/routes.tsx",
+    "./main": "./src/main.tsx"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json",
+    "bundle": "vite build"
+  },
+  "dependencies": {
+    "@rotaryphone/contracts": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "vite": "8.4.0"
+  }
+}
