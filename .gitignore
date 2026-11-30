@@ -7,16 +7,14 @@ dist/
 build/
 *.tsbuildinfo
 
-# 运行期数据
-var/
+# 运行期数据（仅仓库根，不要误伤 src/artifacts 这类源码目录）
+/var/
+/backups/
+/artifacts/
 *.log
 .env
 .env.*
 !.env.example
-
-# 备份与制品
-backups/
-artifacts/
 
 # 编辑器与系统
 .DS_Store
