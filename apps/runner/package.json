@@ -1,0 +1,45 @@
+{
+  "name": "@rotaryphone/runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./harness/jsonl": "./src/harness/jsonl.ts",
+    "./harness/acp-sdk": "./src/harness/acp-sdk.ts",
+    "./harness/codex/thread": "./src/harness/codex/thread.ts",
+    "./harness/deepseek/session": "./src/harness/deepseek/session.ts",
+    "./harness/codex/turn": "./src/harness/codex/turn.ts",
+    "./harness/deepseek/prompt": "./src/harness/deepseek/prompt.ts",
+    "./harness/codex/approval": "./src/harness/codex/approval.ts",
+    "./harness/deepseek/approval": "./src/harness/deepseek/approval.ts",
+    "./harness/probe": "./src/harness/probe.ts",
+    "./harness/registry": "./src/harness/registry.ts",
+    "./git/mirror": "./src/git/mirror.ts",
+    "./git/workspace": "./src/git/workspace.ts",
+    "./git/changes": "./src/git/changes.ts",
+    "./git/seal-candidate": "./src/git/seal-candidate.ts",
+    "./supervisor/oci": "./src/supervisor/oci.ts",
+    "./reporting/summarize": "./src/reporting/summarize.ts",
+    "./reporting/result": "./src/reporting/result.ts",
+    "./reporting/report-clock": "./src/reporting/report-clock.ts",
+    "./supervisor/watchdog": "./src/supervisor/watchdog.ts",
+    "./runtime/task-manifest": "./src/runtime/task-manifest.ts",
+    "./runtime/journal": "./src/runtime/journal.ts",
+    "./quality/independent-test": "./src/quality/independent-test.ts",
+    "./quality/integrate": "./src/quality/integrate.ts",
+    "./runtime/execute-session": "./src/runtime/execute-session.ts",
+    "./runtime/finish-session": "./src/runtime/finish-session.ts",
+    "./runtime/run-loop": "./src/runtime/run-loop.ts",
+    "./main": "./src/main.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.0",
+    "@rotaryphone/contracts": "workspace:*",
+    "zod": "4.6.7"
+  }
+}
