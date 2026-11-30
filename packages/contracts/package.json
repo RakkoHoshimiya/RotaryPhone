@@ -1,0 +1,16 @@
+{
+  "name": "@rotaryphone/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./documents/implementation-card": "./src/documents/implementation-card.ts",
+    "./reporting/result": "./src/reporting/result.ts",
+    "./quality/verification-result": "./src/quality/verification-result.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}
