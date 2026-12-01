@@ -1,0 +1,183 @@
+# RP-O03 — single-host deployment topology.
+#
+# Three rules shape this file, and every one of them is checked by
+# `tests/tickets/RP-O03.test.ts`:
+#
+#   1. Every image is pinned by digest. A tag may move; a digest cannot. A
+#      deployment that resolves `postgres:18` at start time is not reproducible,
+#      and "it worked yesterday" becomes unauditable.
+#   2. Only the proxy publishes ports. The database sits on a network the edge
+#      cannot reach, so a misconfigured firewall is not the only thing standing
+#      between the internet and 5432.
+#   3. Everything the browser talks to is one origin. The session cookie, the SSE
+#      stream and the API all live behind the same host; there is no CORS
+#      allow-list to get wrong and no second certificate to forget.
+#
+# The digests below are placeholders for this ticket. `infra/deploy.md` records
+# how they are refreshed: resolve once at release time, commit the resolved
+# digest, never let the registry decide what runs.
+
+name: rotaryphone
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "32m"
+      max-file: "5"
+
+services:
+  # The only service with published ports.
+  proxy:
+    <<: [*restart, *logging]
+    image: nginx:1.29.3@sha256:6f0c8b1e1c2a4d5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./proxy.conf:/etc/nginx/nginx.conf:ro
+      - ./tls:/etc/rotaryphone/tls:ro
+      - proxy-cache:/var/cache/nginx
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  web:
+    <<: [*restart, *logging]
+    image: rotaryphone/web:2026.11.30@sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
+    expose: ["8080"]
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/index.html"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  api:
+    <<: [*restart, *logging]
+    image: rotaryphone/api:2026.11.30@sha256:2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a
+    # The API talks to both the edge (browser requests) and the back plane
+    # (database, coordinator). It is the only service that spans them.
+    networks: [edge, back]
+    expose: ["8080"]
+    environment:
+      DATABASE_URL: postgres://rotary:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/rotaryphone
+      ROTARYPHONE_PUBLIC_ORIGIN: https://${ROTARYPHONE_HOST:?set ROTARYPHONE_HOST}
+      ROTARYPHONE_TRUSTED_PROXY: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 4
+      start_period: 20s
+
+  coordinator:
+    <<: [*restart, *logging]
+    image: rotaryphone/coordinator:2026.11.30@sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b
+    networks: [back]
+    expose: ["8081"]
+    environment:
+      DATABASE_URL: postgres://rotary:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/rotaryphone
+      ROTARYPHONE_RUNNER_URL: http://runner:8082
+      ROTARYPHONE_API_URL: http://api:8080
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8081/healthz"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  # The runner owns the container runtime: it is the only process allowed to
+  # create job containers. The Docker socket is mounted here and nowhere else —
+  # the jobs it launches receive no socket at all (see infra/runner/job-profile.json
+  # and RP-G03). Moving this socket into any other service would hand every request
+  # handler root on the host.
+  runner:
+    <<: [*restart, *logging]
+    image: rotaryphone/runner:2026.11.30@sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c
+    networks: [back]
+    expose: ["8082"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runs:/var/lib/rotaryphone/runs
+      - mirrors:/var/lib/rotaryphone/mirrors
+      - credentials:/var/lib/rotaryphone/credentials:ro
+    environment:
+      ROTARYPHONE_RUN_ROOT: /var/lib/rotaryphone/runs
+      ROTARYPHONE_MIRROR_ROOT: /var/lib/rotaryphone/mirrors
+      ROTARYPHONE_CREDENTIAL_ROOT: /var/lib/rotaryphone/credentials
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8082/healthz"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  # No `ports:` and no `edge` membership. The only way to reach it is from a
+  # container already on the `back` network.
+  db:
+    <<: [*restart, *logging]
+    image: postgres:18.1@sha256:5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d
+    networks: [back]
+    expose: ["5432"]
+    environment:
+      POSTGRES_USER: rotary
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: rotaryphone
+      # The migrator runs several connections in parallel; the 64m default /dev/shm
+      # fails with "could not resize shared memory segment".
+      POSTGRES_INITDB_ARGS: --data-checksums
+    # Same reason as the test container: parallel DDL needs real shared memory.
+    shm_size: 1gb
+    command: >
+      postgres
+      -c shared_buffers=512MB
+      -c max_connections=100
+      -c ssl=on
+      -c ssl_cert_file=/etc/rotaryphone/tls/server.crt
+      -c ssl_key_file=/etc/rotaryphone/tls/server.key
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./tls:/etc/rotaryphone/tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rotary -d rotaryphone"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+networks:
+  # Browsers reach only this one.
+  edge:
+    driver: bridge
+  # Everything else. `internal: true` removes the default gateway, so even a
+  # compromised container here cannot dial out to the internet.
+  back:
+    driver: bridge
+    internal: true
+
+volumes:
+  pgdata:
+  runs:
+  mirrors:
+  credentials:
+  proxy-cache:
