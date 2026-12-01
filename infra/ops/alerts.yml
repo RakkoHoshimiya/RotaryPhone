@@ -1,0 +1,184 @@
+# RP-O05 — alerting for one host.
+#
+# This file is the deployment's list of things a human must be told about, and it
+# is read by `apps/api/src/ops/readiness.ts` (the codes must match `ALERT_CODES`)
+# and checked mechanically by `tests/tickets/RP-O05.test.ts`.
+#
+# Three rules shape it:
+#
+#   1. Every alert answers a question a person will act on. "CPU is 43%" is a
+#      measurement, not an alert; "nothing can be dispatched because no harness
+#      instance is ready" is. Metrics live in the `/ops/metrics` text endpoint;
+#      this file only holds the conditions that wake someone.
+#   2. Severity is about what stops working, not about how loud it feels.
+#      `critical` means the system cannot do its job right now; `warning` means
+#      it is doing its job badly and will stop soon if nobody looks.
+#   3. Thresholds are the deployment's current numbers, written down so they can
+#      be argued with. They match `DEFAULT_READINESS_THRESHOLDS`; if you change
+#      one here, change it there, and the ticket's test will tell you if you
+#      forgot.
+#
+# Nothing in this file may contain credentials or activity content. Alert
+# payloads end up in paging systems and chat rooms, which have their own,
+# much longer, retention.
+
+version: 1
+
+# ---------------------------------------------------------------------------
+# Thresholds
+# ---------------------------------------------------------------------------
+
+thresholds:
+  # A single host holds `runner_capacity.max_runs` (2 by default). 25 queued runs
+  # is roughly a day of work stacked up behind two slots: not a spike, a stall.
+  queue_backlog: 25
+
+  # The coordinator cycles in minutes. Half an hour with nobody claiming the head
+  # of the queue means the claim path is broken, not that the queue is long.
+  oldest_queued_seconds: 1800
+
+  # Reports are due every 5 minutes (RP-R02). Three missed periods is no longer
+  # a network blip.
+  report_lag_seconds: 900
+
+  # Backups run daily. 36 hours tolerates one failure and one delay; beyond that
+  # the restore point is no longer "yesterday".
+  backup_max_age_seconds: 129600
+
+  # PostgreSQL and the artifact store share one volume. Past ~85% VACUUM starts
+  # failing and dumps start truncating, both of which are silent until they are not.
+  disk_used_ratio: 0.85
+
+  # 40 GiB of ready artifacts. Not a technical limit — the point where someone
+  # should decide whether the retention policy is doing what they think.
+  artifact_bytes: 42949672960
+
+# ---------------------------------------------------------------------------
+# Alerts
+# ---------------------------------------------------------------------------
+
+alerts:
+  - code: database-unreachable
+    severity: critical
+    summary: 数据库连不上，控制面无法工作。
+    runbook: |
+      1. `docker compose ps db` — 容器是否在跑。
+      2. `docker compose logs --tail=200 db` — 是磁盘满、崩溃循环，还是被 OOM 杀。
+      3. 磁盘满时先看 `df -h`，再决定清理 `pg_wal` 还是扩盘；不要直接删数据目录。
+      4. 恢复后确认 `/ops/readiness` 回到 ready，再确认没有 run 卡在 held。
+    source: ops.readiness.database
+
+  - code: no-enabled-instance
+    severity: critical
+    summary: 没有启用的 harness 实例，任何工单都派不出去。
+    runbook: |
+      1. `GET /api/v1/projects/{projectId}/harness-instances` 确认实例是否被禁用。
+      2. 重新启用后要重新探测（RP-H12 的 probe 请求），否则健康状态仍是旧值。
+    source: ops.readiness.harness_enabled
+
+  - code: no-ready-instance
+    severity: critical
+    summary: 启用的 harness 实例没有一个处于 ready。
+    runbook: |
+      1. 看 `harness_instance_health.reason_code`：INSTALL_MISSING / VERSION_MISMATCH /
+         AUTH_MISSING / MODEL_UNLISTED / CAPABILITY_MISSING 各有各的修法。
+      2. `unknown` 不在这里告警——它只是还没探过；但如果长期无人探测，
+         说明探测调度本身停了。
+    source: ops.readiness.harness_ready
+
+  - code: queue-backlog
+    severity: warning
+    summary: 排队条数超过阈值。
+    runbook: |
+      1. 队列长而槽位空：看 coordinator 是否在跑（它只读发布包并派工）。
+      2. 队列长且槽位满：看是不是有 held 的 run 占着座位（见 held-run-unreconciled）。
+    source: ops.readiness.queue
+
+  - code: oldest-queued-too-old
+    severity: warning
+    summary: 最老的一条排队等待过久，可能没人能领。
+    runbook: |
+      1. 单条排队卡住时先看它的 `DISPATCH_BLOCKER_CODES`（RP-W08 的派工视图）。
+      2. 常见原因：依赖未满足、冻结、`notBefore` 未到、实例不被允许执行该仓库。
+    source: ops.readiness.queue_age
+
+  - code: capacity-exhausted
+    severity: warning
+    summary: 槽位已满，新的派工要等有人退出。
+    runbook: |
+      1. `GET /ops/readiness` 的 `capacity.occupied` 是否大于 `activeLeases`：
+         大于说明有 held 的 run 在占座。
+      2. 确认没有僵尸容器：`docker ps --filter label=rotaryphone.managed=true`。
+    source: ops.readiness.capacity
+
+  - code: expired-lease-unreconciled
+    severity: warning
+    summary: 有过期未对账的租约；它们仍占着槽位。
+    runbook: |
+      1. 跑一次对账扫描（RP-Q06 的 `markExpired`），把过期租约标成 held。
+      2. 标成 held 只是「我们知道它可疑了」，真正释放要等退出证明。
+    source: ops.readiness.leases
+
+  - code: held-run-unreconciled
+    severity: critical
+    summary: 有 run 停在 held 等退出证明；在拿到证据之前它一直占着机器。
+    runbook: |
+      1. `GET /ops/readiness` 的 `capacity.heldRuns` 是条数。
+      2. 到宿主上核对容器：`docker ps -a --filter label=rotaryphone.managed=true`。
+         容器已经没了但证明没到，说明 supervisor 的退出证明丢了（RP-G05 的 watchdog 日志）。
+      3. 不要手工把 run 改成 finished：那会让「这台机器上还跑着什么」永远说不清。
+    source: ops.readiness.held
+
+  - code: report-lag
+    severity: warning
+    summary: 有在跑的 run 超过一个回报周期没有新进度。
+    runbook: |
+      1. 看租约是否还在续：`rotaryphone_leases_active` 掉到 0 说明 runner 已经不在了。
+      2. 租约在续但没有报告，多半是报告时钟停了（RP-R02）而不是任务卡住。
+    source: ops.readiness.reports
+
+  - code: artifact-store-usage-high
+    severity: warning
+    summary: 制品占用超过阈值。
+    runbook: |
+      1. 先看保留策略是否失效（正常结束的 run 的制品不应当无限增长）。
+      2. 不要直接删目录：`artifacts` 表里的 ready 行会指向不存在的字节。
+    source: ops.readiness.artifacts
+
+  - code: disk-usage-high
+    severity: critical
+    summary: 磁盘使用率过高，写库与写制品都会失败。
+    runbook: |
+      1. `df -h` 与 `du -sh /var/lib/docker/volumes/*` 找出是哪一块涨的。
+      2. PostgreSQL 侧先确认 `pg_wal` 不是被一个失败的复制槽拖住的。
+      3. 清理顺序：先清临时的 staging 目录（RP-G09 的 `reapAbandonedStaging`），
+         再考虑旧备份，最后才是制品。
+    source: ops.readiness.disk
+
+  - code: backup-never-run
+    severity: critical
+    summary: 没有任何一份完整备份。
+    runbook: |
+      1. `systemctl list-timers rotaryphone-backup.timer` 看定时器是否装上了。
+      2. `systemctl status rotaryphone-backup.service` 看最近一次退出码：
+         3=数据库导出失败，4=缺件或坏件，5=校验失败，6=IO。
+      3. 手工跑一次 `create-backup.sh` 确认环境变量齐全。
+    source: ops.readiness.backup
+
+  - code: backup-failed
+    severity: critical
+    summary: 最近一次备份没有完整发布，或备份目录读不到。
+    runbook: |
+      1. 上一份完整备份仍然可用——O01 的规则是「新备份成功前不动旧备份」，
+         所以这里没有数据丢失，只是恢复点变旧了。
+      2. 看 `.tmp/<backupId>/manifest.json` 的 `issues[]`：`missing-object` 是制品
+         文件不在了，`copy-mismatch` 是拷贝过程中源被改了。
+    source: ops.readiness.backup
+
+  - code: backup-stale
+    severity: warning
+    summary: 最近一次成功备份已经过期。
+    runbook: |
+      1. 定时器是否还在触发；`Persistent=true` 意味着错过的会在开机后补跑。
+      2. 备份变慢通常是制品变多，先看 `manifest.json` 的 `artifactCount`。
+    source: ops.readiness.backup

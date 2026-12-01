@@ -1,0 +1,56 @@
+# RP-O05 — the daily backup trigger.
+#
+# Two files, one rule: **the timer must not be able to start a second backup while
+# one is running.** systemd gives that for free as long as both units are plain
+# (non-template, non-transient) units with the same name — a service that is
+# already `activating` or `active` will not be started again, the second start is
+# satisfied by the first. So the guarantee is structural, not something this file
+# has to remember to do with `flock`.
+#
+# That matters because RP-O01's script takes an advisory lock inside PostgreSQL and
+# a lock directory on disk; both are crash-safe but neither is *polite*: a second
+# run exits 2 and, worse, the operator sees a failed unit for something that was
+# never supposed to run. Letting systemd swallow it is the correct behaviour, and
+# `Persistent=true` additionally means a host that was down at 02:30 catches up
+# once instead of skipping the night.
+#
+# Install (one host, from the repository root):
+#
+#   sudo install -m 0644 infra/ops/backup.timer   /etc/systemd/system/rotaryphone-backup.timer
+#   sudo install -m 0644 infra/ops/backup.service /etc/systemd/system/rotaryphone-backup.service.tmp
+#   # then edit the paths below for this host, move it into place, and:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now rotaryphone-backup.timer
+#
+# `infra/ops/backup.service` is not created by this ticket — the unit body depends
+# on where the repository, the backup root and the artifact root live on the host,
+# which the runbook in `infra/deploy.md` nails down per deployment. The timer below
+# names the unit it drives, and `tests/tickets/RP-O05.test.ts` checks that the two
+# agree.
+
+[Unit]
+# Runs `infra/backup/create-backup.sh` (RP-O01) through the host's
+# rotaryphone-backup.service. The unit body lives on the host because its paths
+# depend on the deployment; see `infra/deploy.md`.
+Description=RotaryPhone daily backup (infra/backup/create-backup.sh)
+
+[Timer]
+# 02:30 local. Off the hour on purpose: every cron-driven job on a host tends to
+# land on :00, and a backup that starts alongside a VACUUM and a log rotation is
+# a backup that occasionally times out for reasons nobody can reproduce.
+OnCalendar=*-*-* 02:30:00
+
+# A host that was off (or the unit was disabled for the night) catches up once,
+# immediately, rather than silently skipping the day.
+Persistent=true
+
+# Spread the start a little so a fleet of hosts does not all hit the same storage
+# at the same second. Harmless on one host, and free.
+RandomizedDelaySec=300
+
+# If the machine wakes up 20 hours late, still take the backup — do not let a
+# large delay window throw it away.
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
