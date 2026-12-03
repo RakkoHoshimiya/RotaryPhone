@@ -25,7 +25,7 @@ RotaryPhone 是一台「给 AI 打电话」的交换台，也是一套把 AI Age
 ## 一通电话如何完成
 
 ```mermaid
-flowchart LR
+flowchart TD
     R[需求分析与评审] --> F[功能实施方案]
     F --> P[排期和任务包]
     P --> A[协调者按规则派工]
