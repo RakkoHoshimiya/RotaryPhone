@@ -32,7 +32,8 @@
     "./runtime/execute-session": "./src/runtime/execute-session.ts",
     "./runtime/finish-session": "./src/runtime/finish-session.ts",
     "./runtime/run-loop": "./src/runtime/run-loop.ts",
-    "./main": "./src/main.ts"
+    "./main": "./src/main.ts",
+    "./cli": "./src/cli.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"

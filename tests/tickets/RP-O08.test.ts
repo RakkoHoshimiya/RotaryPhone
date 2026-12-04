@@ -15,7 +15,7 @@ const doc = readFileSync(DOC_PATH, "utf8");
 
 describe("RP-O08 runner host evidence", () => {
   it("records the measured environment, not a template", () => {
-    expect(doc).toMatch(/\|\s*宿主\s*\|.*`?rakko`?/);
+    expect(doc).toMatch(/\|\s*宿主\s*\|.*`?ops`?/);
     expect(doc).toMatch(/Docker \d+\.\d+\.\d+/);
     expect(doc).toMatch(/cgroup v2/);
     expect(doc).toMatch(/sha256:[0-9a-f]{32}/);

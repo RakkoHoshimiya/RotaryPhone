@@ -41,7 +41,7 @@ database cannot be reached from the internet even if the firewall is wrong".
 Every image is pinned by digest, not by tag:
 
 ```yaml
-image: postgres:18.1@sha256:5e6f7081…
+image: postgres:18.1@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f
 ```
 
 A tag is a mutable pointer maintained by a third party. Deploying `postgres:18`
@@ -71,17 +71,40 @@ typo into a startup failure instead of a silent downgrade.
 
 ### First start
 
+`docker compose` reads a `.env` file next to the compose file (or the exported
+environment). Four variables have no defaults and the stack refuses to start
+without them:
+
 ```sh
-export ROTARYPHONE_HOST=rotaryphone.internal
 export POSTGRES_PASSWORD="$(openssl rand -base64 32)"   # record it in the vault
+export ROTARYPHONE_OIDC_ISSUER=https://login.example.internal/
+export ROTARYPHONE_OIDC_AUDIENCE=rotaryphone
+export ROTARYPHONE_OIDC_HS256_SECRET="$(openssl rand -base64 32)"
+export ROTARYPHONE_RUNNER_SECRET="$(openssl rand -base64 32)"      # api + runner share it
+export ROTARYPHONE_COORDINATOR_SECRET="$(openssl rand -base64 32)" # api + coordinator share it
+export ROTARY_INSTANCES=codex-primary                              # what this runner serves
+```
+
+```sh
 docker compose -f infra/compose.yml pull
 docker compose -f infra/compose.yml up -d
 docker compose -f infra/compose.yml ps        # every service: healthy
 ```
 
-`POSTGRES_PASSWORD` and `ROTARYPHONE_HOST` have no defaults. The `${VAR:?…}` form
+`POSTGRES_PASSWORD` and the OIDC trio have no defaults. The `${VAR:?…}` form
 makes `docker compose` refuse to start rather than boot a database with a known
-password — an empty default is how "temporary" credentials become permanent.
+password — an empty default is how "temporary" credentials become permanent. The
+same applies to the two service secrets: the API registers a service identity
+only for the secrets it is given, so an absent `ROTARYPHONE_RUNNER_SECRET` means
+the runner's every poll is a 401 rather than an error at boot.
+
+The three OIDC values are read by `readApiSettings`; missing any one of them
+exits the API with code 2 and a message naming the variable. A deployment that
+skips identity does not exist here — there is no "auth disabled" switch.
+
+`ROTARY_INSTANCES` is the runner's list of harness instances. Leaving it empty
+exits the runner with code 2, deliberately: an idle runner and a misconfigured
+runner look identical in the logs.
 
 ### Upgrade
 
@@ -89,15 +112,24 @@ The order matters: the database goes first, then the API, then the rest.
 
 ```sh
 docker compose -f infra/compose.yml pull
-docker compose -f infra/compose.yml run --rm api node dist/migrate.js
 docker compose -f infra/compose.yml up -d --no-deps db        # if the image moved
 docker compose -f infra/compose.yml up -d --no-deps api
 docker compose -f infra/compose.yml up -d
 ```
 
-Migrations run as a one-shot process before the API starts, not from the API's
-startup hook. A migration that fails should stop the deploy with a non-zero exit
-code, not leave a half-migrated API serving requests.
+**Migrations are not a separate step.** `runApiMain` calls `migrate()` inside
+`listen()` — before the socket is bound (`apps/api/src/main.ts`, the `await
+migrate(pool, await readMigrations(settings.migrationsDir))` line). A migration
+that throws therefore exits the API process with a non-zero code and the
+container never becomes healthy, so `up -d --no-deps api` is already the
+"migrate, then serve" step. There is no `dist/migrate.js` to run: the `build`
+script is `tsc --noEmit`, and the repository ships no emitted JavaScript at all.
+
+Waiting for the API to report healthy is how you know the migration finished:
+
+```sh
+docker compose -f infra/compose.yml ps api     # (healthy) means migrations committed
+```
 
 Migration `011-command-receipts` and later are forward-only. There is no down
 migration, which is why the rollback path below restores the volume rather than
@@ -105,11 +137,20 @@ reversing a schema.
 
 ### Stopping dispatches before an upgrade
 
-The coordinator must stop handing out new runs before the API is replaced:
+The coordinator must stop handing out new runs before the API is replaced. There
+is no `pause-dispatch` command — the coordinator is a plain loop process, and
+stopping it *is* the pause:
 
 ```sh
-docker compose -f infra/compose.yml exec coordinator \
-  node dist/pause-dispatch.js --reason "upgrade to <digest>"
+docker compose -f infra/compose.yml stop coordinator
+```
+
+The API has a second dispatch path of its own, gated by
+`ROTARYPHONE_JOB_DISPATCH` (default `false`, i.e. off). If you turned it on, turn
+it off for the window:
+
+```sh
+ROTARYPHONE_JOB_DISPATCH=false docker compose -f infra/compose.yml up -d --no-deps api
 ```
 
 In-flight runs are allowed to finish; the runner rejects new leases. Skipping this
@@ -146,6 +187,30 @@ Every service declares a `healthcheck`; `depends_on: condition: service_healthy`
 means the stack comes up in dependency order instead of racing. The proxy itself
 answers `/healthz` without touching a backend, so a load balancer can distinguish
 "nginx is alive" from "the API is alive".
+
+Only one service actually speaks HTTP. The checks differ accordingly:
+
+| Service | Check | Why that one |
+| --- | --- | --- |
+| `proxy` | `curl --fail http://127.0.0.1/healthz` | nginx answers it itself. The image is Debian and ships `curl`, not `wget`. |
+| `web` | `node -e "fetch('…/index.html')"` | The static bundle being served is the only thing worth probing. |
+| `api` | `node -e "fetch('…/health/live')"` | Liveness, **not** readiness — see below. |
+| `coordinator` | `process.kill(1, 0)` | It has no HTTP surface at all. |
+| `runner` | `process.kill(1, 0)` | Same: no HTTP surface. |
+| `db` | `pg_isready` | The only service with a real listener besides api/web/proxy. |
+
+The `coordinator` and `runner` checks ask the kernel whether PID 1 is still
+there. That is the failure mode that actually happens: a process that exits on a
+configuration error leaves the container marked *running* only until someone
+restarts the stack by hand. Neither process opens a port, so an HTTP probe
+would have to be invented — and a listener that exists only to satisfy a probe is
+a listener that can be up while the loop behind it is dead.
+
+`/health/ready` is deliberately **not** used as the container check. On an empty
+database it answers `503` with `alerts: [{code: "no-enabled-instance"}, {code:
+"backup-never-run"}]`, because a system with no enabled harness instance and no
+backup cannot do its job — that is the intended report, not a fault. Wiring it to
+a restart policy would restart a perfectly healthy API forever.
 
 Identity is established at the proxy and nowhere else:
 

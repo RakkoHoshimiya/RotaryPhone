@@ -248,34 +248,86 @@ node scripts/clean-test-databases.mjs             # 真删
 
 ### 起服务
 
+三个后端进程的入口是 **`cli.ts`，不是 `main.ts`**。
+
+`apps/*/src/main.ts` 只导出 `runApiMain()` / `runCoordinatorMain()` / `runMain()`，文件末尾没有顶层调用——它们是被测试直接 import 的模块，顶层副作用会让每张票证用例都真起一个监听。所以 `node apps/api/src/main.ts` 会**静默退出、退出码 0、一行输出都没有**，看起来像「启动成功了但没日志」。真正的入口在同一个目录下的 `cli.ts`，职责就是调用那几个导出函数并把返回码交给 shell。
+
 ```bash
 # API（迁移在 listen 之前自动跑）
-node apps/api/src/main.ts
+# 必填三个 OIDC 变量，否则会打印「api: 配置错误（ROTARYPHONE_OIDC_ISSUER）：…」并以 2 退出
+ROTARYPHONE_OIDC_ISSUER=https://issuer.example/ \
+ROTARYPHONE_OIDC_AUDIENCE=rotaryphone \
+ROTARYPHONE_OIDC_HS256_SECRET="$(openssl rand -base64 32)" \
+  node apps/api/src/cli.ts
+
+# 协调者
+ROTARYPHONE_API_URL=http://127.0.0.1:8080 \
+ROTARYPHONE_COORDINATOR_ID=coordinator \
+ROTARYPHONE_COORDINATOR_SECRET="$(openssl rand -hex 16)" \
+  node apps/coordinator/src/cli.ts
+
+# runner
+ROTARY_CONTROL_PLANE_URL=http://127.0.0.1:8080 \
+ROTARY_WORKER_ID=worker-1 \
+ROTARY_INSTANCES=codex-primary \
+ROTARY_WORKSPACES=/var/lib/rotaryphone/runs \
+  node apps/runner/src/cli.ts
 
 # 前端
 cd apps/web && ./node_modules/.bin/vite dev
-
-# 协调者
-node apps/coordinator/src/main.ts
-
-# runner
-node apps/runner/src/main.ts
 ```
 
-关键环境变量（完整清单见 `apps/api/src/main.ts` 的 `readApiSettings`）：
+两边都用 Node 直接跑 `.ts`，靠的是 Node ≥ 22 的类型剥离；仓库里没有编译产物，`build` 脚本是 `tsc --noEmit`（只有类型检查，不出 JS）。
+
+三个进程启动失败时的退出码是固定的：**2 = 配置错误**（缺变量或值不合法，错误信息里会点名是哪个变量），**3 = 端口占用或监听失败**（API 专有）。runner 的落地执行端口目前是 `unsupportedExecute` 占位——它能领取运行，但每条运行都会以 `execute-failed` 结单，并在启动时往 stderr 打一行提示。
+
+**开发时前端代理打到哪台 API**：`apps/web/vite.config.ts` 读 `ROTARYPHONE_API_PORT`，其次是 `PORT`，最后回到 `8080`——和 `apps/api/src/main.ts` 的 `DEFAULT_PORT` 是同一个数、同一个变量名。想指到别处就设 `ROTARYPHONE_API_TARGET`（完整 URL，优先于端口推导）。
+
+API 起来之后，存活探针是 `/health/live`，就绪探针是 `/health/ready`。**空库上 `/health/ready` 会返回 503**，`alerts` 里写着 `no-enabled-instance`、`backup-never-run`——这是设计如此，不是故障：没有可用的 harness 实例时本来就派不了工。拿它做容器健康检查会让容器无限重启，`infra/compose.yml` 里因此用的是 `/health/live`。
+
+关键环境变量。三个进程各有一个 `readXxxSettings` 函数，**名字对不上就是退出码 2**，不会退化成「用默认值悄悄跑」。
+
+api（`apps/api/src/main.ts` 的 `readApiSettings`）：
 
 | 变量 | 作用 |
 | --- | --- |
-| `ROTARYPHONE_DATABASE_URL` | 数据库连接串 |
-| `ROTARYPHONE_OIDC_ISSUER` / `_AUDIENCE` / `_HS256_SECRET` | 人的 JWT 校验配置 |
-| `ROTARYPHONE_RUNNER_SECRET` / `_COORDINATOR_SECRET` | 服务凭据 |
-| `ROTARYPHONE_ARTIFACT_ROOT` | 制品存储根目录 |
-| `ROTARYPHONE_BACKUP_ROOT` | 备份根目录 |
-| `ROTARYPHONE_JOB_RECOMPUTE` / `_SWEEP` / `_DISPATCH` | 三个后台作业的开关 |
+| `ROTARYPHONE_OIDC_ISSUER` / `_AUDIENCE` / `_HS256_SECRET` | **必填**。人的 JWT 校验配置；缺任一直接退 2，没有「关掉鉴权」这个选项 |
+| `ROTARYPHONE_DATABASE_URL` | 数据库连接串，默认 `postgres://rotary:rotary@127.0.0.1:55433/rotaryphone` |
+| `PORT` / `ROTARYPHONE_API_PORT` | 监听端口，默认 `8080` |
+| `ROTARYPHONE_API_HOST` | 监听地址，默认 `0.0.0.0` |
+| `ROTARYPHONE_RUNNER_SECRET` / `_RUNNER_ID` | 给 runner 发的服务凭据；不配就没有 runner 这个服务身份 |
+| `ROTARYPHONE_COORDINATOR_SECRET` / `_COORDINATOR_ID` | 给 coordinator 发的服务凭据 |
+| `ROTARYPHONE_MIGRATIONS_DIR` | 迁移目录，默认从源码位置推算出 `infra/migrations` |
+| `ROTARYPHONE_ARTIFACT_ROOT` / `_BACKUP_ROOT` | 制品与备份根目录 |
+| `ROTARYPHONE_JOB_RECOMPUTE` / `_SWEEP` / `_DISPATCH` | 三个后台作业开关，默认 `true` / `true` / **`false`** |
+
+coordinator（`readCoordinatorSettings`）：`ROTARYPHONE_API_URL`、`ROTARYPHONE_COORDINATOR_ID`、`ROTARYPHONE_COORDINATOR_SECRET` 三项必填，`ROTARYPHONE_COORDINATOR_PROJECTS` 可选。
+
+runner（`readSettings`）：`ROTARY_CONTROL_PLANE_URL`、`ROTARY_WORKER_ID`、`ROTARY_INSTANCES`、`ROTARY_WORKSPACES` 四项必填，`ROTARY_TOKEN`、`ROTARY_LOG_ROOT`、`ROTARY_REQUEST_TIMEOUT_MS` 可选。
+
+两个关于名字的坑，都是照着报错信息才查得清的：
+
+- **`ROTARY_CONTROL_PLANE_URL` 要带上 `/api/v1`。** api 的所有路由都挂在 `PROJECT_API_PREFIX` 下，而 runner 拼的是裸路径 `/runner/claims`。少写这一段，每次轮询都是 404，日志里只有一行 `接口不存在`。
+- **`ROTARY_TOKEN` 要写成 `Service <id>.<secret>`。** api 只认两种方案：人是 `Bearer <jwt>`，服务是 `Service <id>.<secret>`。只填裸密钥会被当成人的 Bearer 令牌校验，回 401「凭据不可信」。id 必须和 api 侧 `ROTARYPHONE_RUNNER_ID` 一致。
 
 ### 部署
 
-单机拓扑用 `infra/compose.yml`，六个服务、两张网、一个对外入口。deploy 前的约定写在 `infra/deploy.md` 里，包括**为什么每个镜像都按 digest 固定**（tag 是第三方维护的可变指针，digest 不是）。
+单机拓扑用 `infra/compose.yml`：六个服务、两张网、一个对外入口。约定写在 `infra/deploy.md` 里，包括**为什么每个镜像都按 digest 固定**（tag 是第三方维护的可变指针，digest 不是），以及首次启动要准备哪些变量。
+
+镜像分两类。基础设施是真 digest，可以直接拉：
+
+| 服务 | 镜像 |
+| --- | --- |
+| `proxy` | `nginx:1.29.3@sha256:2f4e1019…31b51` |
+| `db` | `postgres:18.1@sha256:1090bc3a…d17f` |
+
+应用的四个镜像（`rotaryphone/web` / `api` / `coordinator` / `runner`）由 CI 构建，仓库里的 digest 是**占位值**——它们不能从任何公共 registry 拉下来。真要上线，得先自己构建并 push，再把 compose 里的 digest 换掉；`infra/deploy.md` 的「Refreshing a digest」写了流程。也就是说：
+
+> `docker compose up` 现在只对 proxy 和 db 成立。四个应用服务会在 pull 阶段失败，直到你用自己构建的镜像替换占位 digest。这不是配置错误，是这张工单的边界——它交付的是拓扑与约定，不是可用的应用镜像。
+
+首次启动至少要给六个变量（`POSTGRES_PASSWORD`、三个 OIDC 值、两个服务密钥），缺任何一个 compose 会直接拒绝启动而不是带着空密码跑起来。完整清单和顺序见 `infra/deploy.md` 的「First start」。
+
+迁移**不是单独一步**：`runApiMain` 在 `listen()` 里、绑定端口之前就把迁移跑完了。所以升级顺序是 `db` → `api` → 其余，等 api 变成 healthy 就说明迁移已提交。仓库里没有 `dist/migrate.js`，也没有 `dist/pause-dispatch.js`——`build` 是 `tsc --noEmit`，整个仓库不产出 JavaScript。要暂停派工，`docker compose stop coordinator` 就是暂停。
 
 备份与恢复：
 

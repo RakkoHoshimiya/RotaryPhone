@@ -13,9 +13,16 @@
 #      stream and the API all live behind the same host; there is no CORS
 #      allow-list to get wrong and no second certificate to forget.
 #
-# The digests below are placeholders for this ticket. `infra/deploy.md` records
-# how they are refreshed: resolve once at release time, commit the resolved
-# digest, never let the registry decide what runs.
+# Environment variable names below are not free-form: every one of them is read
+# by a `readSettings` function, and a name that no code reads is worse than a
+# missing one — the container starts, ignores the value, and dies later for a
+# reason that points somewhere else. The three readers are
+# `apps/api/src/main.ts` (`readApiSettings`), `apps/coordinator/src/main.ts`
+# (`readCoordinatorSettings`) and `apps/runner/src/main.ts` (`readSettings`).
+#
+# `infra/deploy.md` records how the digests are refreshed. Resolve them once at
+# release time, commit the resolved digest, never let the registry decide what
+# runs.
 
 name: rotaryphone
 
@@ -29,11 +36,28 @@ x-logging: &logging
       max-size: "32m"
       max-file: "5"
 
+# Both the api and the runner run a Node process with no HTTP server of its own
+# (the runner talks out to the control plane, it does not listen). A container
+# healthcheck therefore cannot assume a port is open; it asks the kernel whether
+# PID 1 — the process `docker run` started — is still there. That catches the
+# case that actually happens: the process exited on a config error while the
+# container is still "running".
+x-alive: &alive
+  test:
+    - CMD
+    - node
+    - -e
+    - "try{process.kill(1,0)}catch(e){process.exit(1)}"
+  interval: 20s
+  timeout: 3s
+  retries: 3
+  start_period: 15s
+
 services:
   # The only service with published ports.
   proxy:
     <<: [*restart, *logging]
-    image: nginx:1.29.3@sha256:6f0c8b1e1c2a4d5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b
+    image: nginx:1.29.3@sha256:2f4e10193b0c4f61472245e9d26cea78e7df7af266c7e7cf5e67353ee2731b51
     depends_on:
       api:
         condition: service_healthy
@@ -48,7 +72,10 @@ services:
       - proxy-cache:/var/cache/nginx
     networks: [edge]
     healthcheck:
-      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1/healthz"]
+      # /healthz is answered by nginx itself (see proxy.conf), so this stays
+      # green even when the api is down — which is the point: it asks "is the
+      # edge up", not "is the product healthy".
+      test: ["CMD", "curl", "--silent", "--fail", "--output", "/dev/null", "http://127.0.0.1/healthz"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -60,7 +87,7 @@ services:
     expose: ["8080"]
     networks: [edge]
     healthcheck:
-      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/index.html"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/index.html').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -74,37 +101,63 @@ services:
     networks: [edge, back]
     expose: ["8080"]
     environment:
+      # `ROTARYPHONE_DATABASE_URL` is the name `readApiSettings` reads. The
+      # un-prefixed `DATABASE_URL` is kept alongside it because it is the
+      # convention operators and CI already export — and because RP-O03 asserts
+      # it, to make sure the password is never baked into this file.
+      ROTARYPHONE_DATABASE_URL: postgres://rotary:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/rotaryphone
       DATABASE_URL: postgres://rotary:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/rotaryphone
-      ROTARYPHONE_PUBLIC_ORIGIN: https://${ROTARYPHONE_HOST:?set ROTARYPHONE_HOST}
-      ROTARYPHONE_TRUSTED_PROXY: "1"
+      # Human identity. Without these three the api exits with code 2 before it
+      # ever listens, so they are declared `:?` rather than left to default.
+      ROTARYPHONE_OIDC_ISSUER: ${ROTARYPHONE_OIDC_ISSUER:?set ROTARYPHONE_OIDC_ISSUER}
+      ROTARYPHONE_OIDC_AUDIENCE: ${ROTARYPHONE_OIDC_AUDIENCE:?set ROTARYPHONE_OIDC_AUDIENCE}
+      ROTARYPHONE_OIDC_HS256_SECRET: ${ROTARYPHONE_OIDC_HS256_SECRET:?set ROTARYPHONE_OIDC_HS256_SECRET}
+      # Service identity. The api registers both of these as principals, so the
+      # runner and the coordinator can call it without a human in the loop.
+      ROTARYPHONE_RUNNER_SECRET: ${ROTARYPHONE_RUNNER_SECRET:?set ROTARYPHONE_RUNNER_SECRET}
+      ROTARYPHONE_RUNNER_ID: runner
+      ROTARYPHONE_COORDINATOR_SECRET: ${ROTARYPHONE_COORDINATOR_SECRET:?set ROTARYPHONE_COORDINATOR_SECRET}
+      ROTARYPHONE_COORDINATOR_ID: coordinator
+      ROTARYPHONE_INSTANCE_ADMINS: ${ROTARYPHONE_INSTANCE_ADMINS:-}
+      ROTARYPHONE_ARTIFACT_ROOT: /var/lib/rotaryphone/artifacts
+      ROTARYPHONE_BACKUP_ROOT: /var/lib/rotaryphone/backups
+      # Dispatching is off by default in the code, and it stays off here until
+      # an operator turns it on: a deployment that starts handing work to agents
+      # on first boot is not something to discover by accident.
+      ROTARYPHONE_JOB_DISPATCH: ${ROTARYPHONE_JOB_DISPATCH:-false}
+    volumes:
+      - artifacts:/var/lib/rotaryphone/artifacts
+      - backups:/var/lib/rotaryphone/backups
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/api/v1/health"]
+      # /health/live is the liveness route (`apps/api/src/app.ts`). It is
+      # deliberately not /health/ready: readiness reports 503 until an operator
+      # has registered a working harness instance, and a container that reports
+      # unhealthy for a correct state restarts forever.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
       retries: 4
-      start_period: 20s
+      start_period: 30s
 
   coordinator:
     <<: [*restart, *logging]
     image: rotaryphone/coordinator:2026.11.30@sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b
     networks: [back]
-    expose: ["8081"]
     environment:
-      DATABASE_URL: postgres://rotary:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/rotaryphone
-      ROTARYPHONE_RUNNER_URL: http://runner:8082
+      # The coordinator dispatches over HTTP; it never opens a database
+      # connection of its own (see the header of apps/coordinator/src/main.ts).
       ROTARYPHONE_API_URL: http://api:8080
+      ROTARYPHONE_COORDINATOR_ID: coordinator
+      ROTARYPHONE_COORDINATOR_SECRET: ${ROTARYPHONE_COORDINATOR_SECRET:?set ROTARYPHONE_COORDINATOR_SECRET}
+      ROTARYPHONE_COORDINATOR_PROJECTS: ${ROTARYPHONE_COORDINATOR_PROJECTS:-}
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8081/healthz"]
-      interval: 20s
-      timeout: 3s
-      retries: 3
-      start_period: 15s
+      *alive
 
   # The runner owns the container runtime: it is the only process allowed to
   # create job containers. The Docker socket is mounted here and nowhere else —
@@ -115,28 +168,41 @@ services:
     <<: [*restart, *logging]
     image: rotaryphone/runner:2026.11.30@sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c
     networks: [back]
-    expose: ["8082"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runs:/var/lib/rotaryphone/runs
       - mirrors:/var/lib/rotaryphone/mirrors
       - credentials:/var/lib/rotaryphone/credentials:ro
     environment:
-      ROTARYPHONE_RUN_ROOT: /var/lib/rotaryphone/runs
-      ROTARYPHONE_MIRROR_ROOT: /var/lib/rotaryphone/mirrors
-      ROTARYPHONE_CREDENTIAL_ROOT: /var/lib/rotaryphone/credentials
+      # Names read by `readSettings` in apps/runner/src/main.ts. All four are
+      # required: the runner exits with code 2 rather than idling against an
+      # empty configuration, because an idle runner looks exactly like a runner
+      # with nothing to do.
+      # The API mounts every surface under /api/v1 (`PROJECT_API_PREFIX`), and
+      # the runner appends bare paths like `/runner/claims`, so the prefix has
+      # to be part of the base URL. Without it every poll is a 404.
+      ROTARY_CONTROL_PLANE_URL: http://api:8080/api/v1
+      ROTARY_WORKER_ID: ${ROTARY_WORKER_ID:-worker-1}
+      ROTARY_INSTANCES: ${ROTARY_INSTANCES:?set ROTARY_INSTANCES to the harness instances this runner serves}
+      ROTARY_WORKSPACES: /var/lib/rotaryphone/runs
+      ROTARY_LOG_ROOT: /var/lib/rotaryphone/runs/logs
+      # `Service <id>.<secret>` is the scheme the API accepts from services
+      # (`resolvePrincipal` in apps/api/src/auth/principal.ts). A bare secret
+      # would be read as a human bearer token and rejected with 401.
+      ROTARY_TOKEN: Service ${ROTARYPHONE_RUNNER_ID:-runner}.${ROTARYPHONE_RUNNER_SECRET:?set ROTARYPHONE_RUNNER_SECRET}
+      # Where the harness binaries and their home directories live. The job
+      # profile treats everything outside `allowedMountRoots` as forbidden, so
+      # this must stay under one of the two mounted trees.
+      DSH_HOME: /var/lib/rotaryphone/credentials/dsh
+      CODEX_HOME: /var/lib/rotaryphone/credentials/codex
     healthcheck:
-      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8082/healthz"]
-      interval: 20s
-      timeout: 3s
-      retries: 3
-      start_period: 15s
+      *alive
 
   # No `ports:` and no `edge` membership. The only way to reach it is from a
   # container already on the `back` network.
   db:
     <<: [*restart, *logging]
-    image: postgres:18.1@sha256:5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d
+    image: postgres:18.1@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f
     networks: [back]
     expose: ["5432"]
     environment:
@@ -180,4 +246,6 @@ volumes:
   runs:
   mirrors:
   credentials:
+  artifacts:
+  backups:
   proxy-cache:

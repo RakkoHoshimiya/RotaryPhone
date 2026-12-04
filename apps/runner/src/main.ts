@@ -213,6 +213,23 @@ export interface HttpTransportOptions {
 }
 
 /**
+ * 把配置里的凭据变成 `authorization` 头的值。
+ *
+ * 控制面只认两种方案：人用 `Bearer <jwt>`，服务用 `Service <id>.<secret>`
+ * （见 `apps/api/src/auth/principal.ts` 的 `resolvePrincipal`）。Runner 是服务，
+ * 拿一把裸密钥去当 `Bearer` 送，控制面一律回 401——所以想连真控制面，
+ * `ROTARY_TOKEN` 里必须自带 `Service runner.<secret>` 这一整段。
+ *
+ * 不在这里拼 `Service`：服务 id 是部署侧的命名，Runner 猜不出来；猜错的表现
+ * 是「凭据不可信」的 401，比缺变量更难查。裸字符串仍然按 `Bearer` 送，
+ * 那是给不校验身份的本地控制面用的。
+ */
+function credentialFor(token: string): string {
+  const scheme = token.slice(0, token.indexOf(" ")).toLowerCase();
+  return scheme === "service" || scheme === "bearer" ? token : `Bearer ${token}`;
+}
+
+/**
  * 建一个只做「发出去、收回来、分类失败」的客户端。
  *
  * 它**不**重试、**不**排队、**不**判断业务：重试是 `run-loop` 的回写队列，
@@ -227,7 +244,7 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
   const headers = (hasBody: boolean): Record<string, string> => ({
     accept: "application/json",
     ...(hasBody ? { "content-type": "application/json" } : {}),
-    ...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
+    ...(options.token === undefined ? {} : { authorization: credentialFor(options.token) }),
     "x-rotary-runner": randomUUID(),
   });
 
@@ -575,8 +592,15 @@ export function createJobPorts(
 export interface RunnerDependencies {
   /** 执行端口：通常是 `execute-session` 的包装。 */
   execute: ExecutePort;
-  /** 收尾端口：通常是 `finish-session` + `createFinishPort` 的组合。 */
-  finish: FinishPort;
+  /**
+   * 收尾端口。
+   *
+   * 缺省时 `createRunLoopPorts` 会造 `createFinishPort(transport, settings)`
+   * ——那一条只发「运行已停止」这个事实，它不需要任何本地能力。所以这里是
+   * 可选的：把只有一种实现、且不需要注入的东西写成必填，只会在 CLI 里逼
+   * 出一段把同一个构造函数再抄一遍的代码。
+   */
+  finish?: FinishPort;
   /** 作业观察。缺省时收尾按「未观察」处理。 */
   jobs?: (claim: ClaimedRun) => Promise<JobStateLite>;
   integrations?: IntegrationPorts;

@@ -77,7 +77,8 @@
     "./wiring/dispatch-routes": "./src/wiring/dispatch-routes.ts",
     "./wiring/evidence-routes": "./src/wiring/evidence-routes.ts",
     "./main": "./src/main.ts",
-    "./wiring/background-jobs": "./src/wiring/background-jobs.ts"
+    "./wiring/background-jobs": "./src/wiring/background-jobs.ts",
+    "./cli": "./src/cli.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"

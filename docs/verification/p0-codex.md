@@ -12,7 +12,7 @@
 
 | 项 | 实测值 | 取得方式 |
 | --- | --- | --- |
-| 宿主 | `rakko`，Linux 6.8.0-151-generic，x86_64，Ubuntu 24.4.0 (noble) | `uname -a`、`codex doctor` |
+| 宿主 | `ops`（占位用户名，真实宿主名已脱敏），Linux 6.8.0-151-generic，x86_64，Ubuntu 24.4.0 (noble) | `uname -a`、`codex doctor` |
 | CLI 版本 | `codex-cli 0.172.0` | `codex --version` |
 | 包版本 | `@openai/codex@0.172.0`，二进制为 musl 静态链接 | `node -p require(...).version` |
 | 可执行文件 | 321244472 字节 | `ls -l .../vendor/x86_64-unknown-linux-musl/bin/codex` |
@@ -31,7 +31,7 @@
 ```
 {"id":1,"result":{"userAgent":"rotaryphone/0.172.0 (Ubuntu 24.4.0; x86_64) dumb (rotaryphone; 0.1.0)","codexHome":"~/.codex","platformFamily":"unix","platformOs":"linux"}}
 {"method":"configWarning","params":{"summary":"Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.","details":null},"emittedAtMs":1796019386971}
-{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"rakko","installationId":"3be1e746-e78c-4d0f-925f-9567a9bd4eb8","environmentId":null},"emittedAtMs":1796019386971}
+{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"ops","installationId":"3be1e746-e78c-4d0f-925f-9567a9bd4eb8","environmentId":null},"emittedAtMs":1796019386971}
 ```
 
 | 项 | 值 |
@@ -75,7 +75,7 @@
 → {"id":1,"method":"initialize","params":{"clientInfo":{"name":"rotaryphone","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}
 ← {"id":1,"result":{"userAgent":"...","codexHome":"~/.codex","platformFamily":"unix","platformOs":"linux"}}
 ← {"method":"configWarning","params":{"summary":"Codex's Linux sandbox uses bubblewrap ...","details":null}}
-← {"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"rakko",...}}
+← {"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"ops",...}}
 → {"method":"initialized","params":{}}
 → {"id":2,"method":"thread/start","params":{"cwd":"/tmp/codexprobe/ws","config":{}}}
 ← {"id":2,"result":{"thread":{"id":"01a22b14-...","sessionId":"01a22b14-...",

@@ -195,7 +195,58 @@ function openRaw(timeoutMs = 180_000): Handles {
   });
   // stderr 必须读走：不读的话管道写满会把子进程卡死在 write 上，
   // 表现成一个永远等不到应答的握手。
-  child.stderr.resume();
+  //
+  // 但「读走」不等于「丢掉」。这里把它留在 `tail` 里，一旦子进程退出就把它
+  // 拼进失败信息——踩过一次：`dsh --profile prob-acp` 因为 profile 目录写不
+  // 进去（EACCES）当场退出，stderr 里只有一行 `Error: EACCES: permission
+  // denied, open '…/cordis.yml'`，而用例等了整整 60 秒才报「initialize
+  // timed out」，那句真正的原因早就被 `resume()` 倒进下水道了。诊断信息
+  // 的价值在于它出现在**失败发生的那一刻**，而不是在有人想起来去翻日志
+  // 的时候。
+  const TAIL_LIMIT = 4096;
+  let stderrTail = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderrTail = (stderrTail + chunk).slice(-TAIL_LIMIT);
+  });
+
+  /**
+   * 子进程的实时状态：还没退出，或者带着退出码/信号退出了，以及它最后说了什么。
+   *
+   * `exitCode` 为 null 且 `signalCode` 为 null 表示**还活着**；两者只要有一个
+   * 非 null 就是不会再应答了。
+   */
+  const death: { code: number | null; signal: NodeJS.Signals | null; spawnError: Error | null } = {
+    code: null,
+    signal: null,
+    spawnError: null,
+  };
+
+  const describeDeath = (): string => {
+    if (death.spawnError !== null) return `进程起不来：${death.spawnError.message}`;
+    const how = death.code !== null ? `退出码 ${death.code}` : `被信号 ${String(death.signal)} 杀掉`;
+    const tail = stderrTail.trim();
+    return `dsh 子进程已经${how}，不会再应答。stderr 末尾：\n${tail === "" ? "（空）" : tail}`;
+  };
+
+  /** 所有在等应答的请求立即以「进程没了」收场，而不是等满超时。 */
+  const failAllWaiters = (): void => {
+    if (death.code === null && death.signal === null && death.spawnError === null) return;
+    for (const [id, waiter] of [...waiters]) {
+      waiters.delete(id);
+      waiter({ id, error: { code: -32000, message: describeDeath() } });
+    }
+  };
+
+  child.on("error", (error: Error) => {
+    death.spawnError = error;
+    failAllWaiters();
+  });
+  child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    death.code = code;
+    death.signal = signal;
+    failAllWaiters();
+  });
 
   /** A JSON-RPC notification: no id, no answer. Must not go through `send`. */
   const notify = (method: string, params: unknown): void => {
@@ -204,10 +255,22 @@ function openRaw(timeoutMs = 180_000): Handles {
 
   const send = <T = unknown>(method: string, params: unknown): Promise<T> =>
     new Promise<T>((resolve, reject) => {
+      // 已经死了就别写管道了：写进一个已关闭的 stdin 拿到的是 EPIPE，
+      // 那个报错会把「profile 目录写不进去」这个真正的死因盖掉。
+      if (death.code !== null || death.signal !== null || death.spawnError !== null) {
+        reject(new Error(`${method} 无法发出：${describeDeath()}`));
+        return;
+      }
       const id = nextId++;
       const timer = setTimeout(() => {
         waiters.delete(id);
-        reject(new Error(`${method} timed out after ${timeoutMs}ms`));
+        const tail = stderrTail.trim();
+        reject(
+          new Error(
+            `${method} timed out after ${timeoutMs}ms` +
+              (tail === "" ? "" : `；stderr 末尾：\n${tail}`),
+          ),
+        );
       }, timeoutMs);
       waiters.set(id, (message) => {
         clearTimeout(timer);

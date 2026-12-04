@@ -10,7 +10,7 @@
 
 | 项 | 实测值 | 取得方式 |
 | --- | --- | --- |
-| 宿主 | `rakko`，Linux 6.8.0-151-generic，x86_64 | `uname -a` |
+| 宿主 | `ops`（占位用户名，真实宿主名已脱敏），Linux 6.8.0-151-generic，x86_64 | `uname -a` |
 | CPU | 4 核 | `nproc` |
 | 内存 | 11956 MiB，swap 4095 MiB（已用 ~706 MiB） | `free -m` |
 | 根盘 | `/dev/sda2` 196G，已用 81G，可用 106G（44%） | `df -h /` |
@@ -69,7 +69,7 @@ docker run --rm --network none --memory 96m \
 | 网络配置 | 出站 HTTP | DNS | 到宿主端口 |
 | --- | --- | --- | --- |
 | `--network none` | **BLOCKED**（`wget` 静默失败；仅 `lo` 一张网卡） | 不可用 | 全部 **unreachable** |
-| `--network bridge`（默认） | **OK** —— 可访问 `http://example.com` | OK（`nameserver 10.0.0.1`） | `172.17.0.1:22` **OPEN**、`172.17.0.1:55433`（Postgres）**OPEN**；`:3080/:5173/:3000` closed |
+| `--network bridge`（默认） | **OK** —— 可访问 `http://example.com` | OK（`nameserver <dns 地址，已脱敏>`） | `172.17.0.1:22` **OPEN**、`172.17.0.1:<pg 端口>`（Postgres）**OPEN**；`:<dev 端口>` closed |
 | `--network p0-internal`（`docker network create --internal`） | **BLOCKED**（无默认路由，`wget: bad address`） | **BLOCKED** | 同网络内其他容器可达 |
 
 要点：
@@ -161,7 +161,7 @@ docker run -d --name p0-writer -v /tmp/p0cleanup/out:/out alpine:3 \
 
 ## 6. 数据来源与待确认
 
-- 所有数值均来自本节上方命令的**当次输出**，由 2026-11-30 13:53–13:55 +08:00 在宿主 `rakko` 上执行；环境快照哈希 `e42fb6dd…66ac3`。
+- 所有数值均来自本节上方命令的**当次输出**，由 2026-11-30 13:53–13:55 +08:00 在宿主 `ops`（占位用户名，真实宿主名已脱敏）上执行；环境快照哈希 `e42fb6dd…66ac3`。
 - 未采集任何真实凭据：探针只用 `alpine:3` 与 `postgres:18` 公共镜像，命令中不含 token、key、连接串。
 - 配额与限流：本单不涉及模型调用，**没有**并发/配额/限流样本（那属 RP-O06/RP-O07 的模型侧验证）。此处记为空，不填「已通过」。
 - 待确认项：云端 OCI 的等效网络与配额形态、生产宿主的实际磁盘水位、多实例并发下的 IO 竞争。
