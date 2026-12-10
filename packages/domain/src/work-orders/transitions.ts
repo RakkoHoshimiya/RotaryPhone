@@ -109,7 +109,14 @@ const TABLE: Readonly<Record<WorkOrderState, Partial<Record<WorkOrderEvent, Rule
       allow: (i) =>
         i.mode === "agent" ? null : "manual orders never enter the queued state",
     },
-    start: { to: "running" },
+    start: {
+      to: "running",
+      // The mirror image of `enqueue`: `ready` may only be started by hand. An
+      // agent order has to go through `queued` first, because that is where the
+      // native start confirmation lives — and that confirmation is the only thing
+      // proving a runner actually picked the work up.
+      allow: (i) => (i.mode === "manual" ? null : "agent orders must enqueue before starting"),
+    },
     block: { to: "blocked" },
     cancel: { to: "canceled" },
   },
@@ -192,8 +199,19 @@ export function assertTransition(input: TransitionInput): TransitionResult {
     throw new IllegalTransitionError(from, event, "terminal state cannot be reopened");
   }
 
+  // `TABLE` is a plain object literal, so `TABLE["toString"]` and
+  // `row["constructor"]` resolve up the prototype chain to a function — truthy,
+  // and therefore "a rule exists". A caller passing an unvalidated state or event
+  // name got `{ next: undefined }` back instead of an error. Both lookups are own
+  // property checks now.
+  if (!Object.hasOwn(TABLE, from)) {
+    throw new IllegalTransitionError(from, event, `unknown state ${String(from)}`);
+  }
   const row = TABLE[from];
-  const rule = row?.[event];
+  if (!Object.hasOwn(row, event)) {
+    throw new IllegalTransitionError(from, event, `event is not allowed from ${from}`);
+  }
+  const rule = row[event];
   if (!rule) {
     throw new IllegalTransitionError(from, event, `event is not allowed from ${from}`);
   }

@@ -362,7 +362,11 @@ export function projectClosureBlock(closure: ClosureBlock | null): ClosureBlockV
   }
 
   const reviewed = closure.reviewer !== null;
-  const note = reviewed ? CLOSURE_ABSENT_TEXT : CLOSURE_PENDING_TEXT;
+  // `note` is the "nothing to show yet" line, so a reviewed closure must not carry
+  // it. The renderer skips `note` in the reviewed branch, but the API exposes this
+  // view as JSON — whoever renders the field directly would print "尚未结单。"
+  // over a closure that was in fact signed off.
+  const note = reviewed ? "" : CLOSURE_PENDING_TEXT;
 
   return {
     heading: "结单记录",

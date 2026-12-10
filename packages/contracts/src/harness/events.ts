@@ -154,18 +154,62 @@ export function isNormalizedEventType(value: unknown): value is NormalizedEventT
 }
 
 /**
- * Structural check for a projected event. Deliberately shallow: it verifies the
- * required keys per category, not the semantics of the values.
+ * Structural check for a projected event. It verifies the required keys of each
+ * category and that every enumerated value is one of the known ones — a shallow
+ * check let a consumer dereference `event.activity.kind` or `event.stopReason`
+ * from a payload that had passed, and get a `TypeError` instead.
  */
 export function isNormalizedEvent(value: unknown): value is NormalizedEvent {
   if (typeof value !== "object" || value === null) return false;
-  const candidate = value as { type?: unknown; at?: unknown; session?: unknown };
-  if (!isNormalizedEventType(candidate.type)) return false;
-  if (typeof candidate.at !== "string" || Number.isNaN(Date.parse(candidate.at))) return false;
-  const session = candidate.session as { sessionId?: unknown; harness?: unknown } | undefined;
-  if (!session || typeof session.sessionId !== "string") return false;
-  if (typeof session.harness !== "string") return false;
-  return true;
+  const candidate = value as Record<string, unknown>;
+  if (!isNormalizedEventType(candidate["type"])) return false;
+  if (typeof candidate["at"] !== "string" || Number.isNaN(Date.parse(candidate["at"]))) return false;
+  const session = candidate["session"];
+  if (typeof session !== "object" || session === null) return false;
+  const ref = session as Record<string, unknown>;
+  if (typeof ref["sessionId"] !== "string" || ref["sessionId"] === "") return false;
+  if (!isHarnessKind(ref["harness"])) return false;
+
+  switch (candidate["type"]) {
+    case "session":
+      return true;
+    case "started":
+      return isNullableString(candidate["turnId"]);
+    case "activity": {
+      if (!isNullableString(candidate["turnId"])) return false;
+      const activity = candidate["activity"];
+      if (typeof activity !== "object" || activity === null) return false;
+      const fields = activity as Record<string, unknown>;
+      const kind = fields["kind"];
+      if (typeof kind !== "string" || !(ACTIVITY_KINDS as readonly string[]).includes(kind)) return false;
+      return isNullableString(fields["text"]) && isNullableString(fields["tool"]);
+    }
+    case "approval": {
+      if (typeof candidate["approvalId"] !== "string" || candidate["approvalId"] === "") return false;
+      const scope = candidate["scope"];
+      if (typeof scope !== "string" || !(APPROVAL_SCOPES as readonly string[]).includes(scope)) return false;
+      return typeof candidate["summary"] === "string";
+    }
+    case "ended": {
+      const stopReason = candidate["stopReason"];
+      if (typeof stopReason !== "string" || !(STOP_REASONS as readonly string[]).includes(stopReason)) {
+        return false;
+      }
+      return isNullableString(candidate["turnId"]) && isNullableString(candidate["error"]);
+    }
+    case "unknown":
+      return typeof candidate["nativeType"] === "string" && candidate["nativeType"] !== "";
+    default:
+      return false;
+  }
+}
+
+function isHarnessKind(value: unknown): boolean {
+  return typeof value === "string" && (HARNESS_KINDS as readonly string[]).includes(value);
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === "string";
 }
 
 /**
@@ -174,20 +218,36 @@ export function isNormalizedEvent(value: unknown): value is NormalizedEvent {
  */
 export function findForbiddenFields(value: unknown, path = "$"): string[] {
   const found: string[] = [];
-  const forbidden = new Set<string>(FORBIDDEN_WIRE_FIELDS);
+  // Normalised comparison, so the snake_case spellings the native protocols
+  // actually use (`reasoning_content`, `api_key`, `raw_event`) and the
+  // capitalised HTTP header names (`Authorization`) are caught too, not just the
+  // exact camelCase keys in the list.
+  const forbidden = new Set<string>(FORBIDDEN_WIRE_FIELDS.map(normaliseFieldName));
+  const visited = new WeakSet<object>();
 
   const walk = (node: unknown, at: string): void => {
     if (Array.isArray(node)) {
+      // A cyclic payload used to blow the stack; a self-referencing array or
+      // object now just stops at the second visit.
+      if (visited.has(node)) return;
+      visited.add(node);
       node.forEach((item, index) => walk(item, `${at}[${index}]`));
       return;
     }
     if (typeof node !== "object" || node === null) return;
+    if (visited.has(node)) return;
+    visited.add(node);
     for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
-      if (forbidden.has(key)) found.push(`${at}.${key}`);
+      if (forbidden.has(normaliseFieldName(key))) found.push(`${at}.${key}`);
       walk(child, `${at}.${key}`);
     }
   };
 
   walk(value, path);
   return found;
+}
+
+/** `reasoning_content` → `reasoningcontent`, `api-key` → `apikey`. */
+function normaliseFieldName(name: string): string {
+  return name.toLowerCase().replace(/[_-]/g, "");
 }

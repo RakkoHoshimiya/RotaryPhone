@@ -376,8 +376,21 @@ export function validateResultDeclaration(input: unknown): ResultValidation {
     completed = raw.completed;
   }
 
-  const summary = typeof raw.summary === "string" ? text(raw.summary, "summary", RESULT_LIMITS.summary, errors) : null;
-  if (raw.summary === undefined || raw.summary === null) missing.push("summary");
+  // A present-but-non-string `summary` used to fall through both branches: it was
+  // not `undefined`/`null` (so it was not recorded as missing) and it was not a
+  // string (so `text()` never ran and never recorded an error). The caller got
+  // `{ result: null, errors: {}, missing: [] }` — a failure with no reason at all.
+  const summary =
+    raw.summary === undefined || raw.summary === null
+      ? null
+      : typeof raw.summary === "string"
+        ? text(raw.summary, "summary", RESULT_LIMITS.summary, errors)
+        : null;
+  if (raw.summary === undefined || raw.summary === null) {
+    missing.push("summary");
+  } else if (typeof raw.summary !== "string") {
+    errors.summary = "必须是字符串";
+  }
 
   const claim = verificationClaim(raw.verificationClaim, errors);
   const changedPathsClaim = pathClaimList(raw.changedPathsClaim, errors);
@@ -445,8 +458,20 @@ export class ResultDeclarationError extends Error {
 }
 
 export function assertResultDeclaration(input: unknown): ResultDeclaration {
-  const { result, errors } = validateResultDeclaration(input);
-  if (result === null) throw new ResultDeclarationError(errors);
+  const { result, errors, missing } = validateResultDeclaration(input);
+  // A strict assertion means "this declaration is complete", so the fields that
+  // were merely absent have to fail too. They used to satisfy `result !== null`
+  // by being auto-filled with `[]`/`""`, so a declaration missing
+  // `changedPathsClaim` or `openIssues` passed silently.
+  if (result === null || missing.length > 0) {
+    // Name each absent field on its own key, so the thrown message lists them the
+    // same way it lists malformed ones.
+    const named: ResultFieldErrors = { ...errors };
+    for (const key of missing) {
+      if (named[key] === undefined) named[key] = "缺少必填字段";
+    }
+    throw new ResultDeclarationError(named);
+  }
   return result;
 }
 

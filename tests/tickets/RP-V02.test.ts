@@ -423,6 +423,66 @@ describe("RP-V02 the judgement, in order", () => {
     expect(verdict.status).toBe("failed");
   });
 
+  it("does not let a required assertion reported as `missing` count as covered", () => {
+    // `missing` 是「我们没做这条」，不是「我们没提这条」。只按 byId.has 判断
+    // 等于允许调用方自己声明没跑就换来一个通过。
+    const verdict = judgeVerification({
+      refused: null,
+      timedOut: false,
+      exitCode: 0,
+      assertions: [
+        { id: "AC-01", outcome: "passed" },
+        { id: "AC-02", outcome: "missing" },
+      ],
+      requiredAssertions: ["AC-01", "AC-02"],
+    });
+    expect(verdict.status).toBe("uncovered");
+    expect(verdict.reasons[0]).toContain("AC-02");
+  });
+
+  it("matches required and reported ids through the same normalisation", () => {
+    const verdict = judgeVerification({
+      refused: null,
+      timedOut: false,
+      exitCode: 0,
+      assertions: [{ id: "AC-01", outcome: "passed" }],
+      requiredAssertions: ["ac_01"],
+    });
+    expect(verdict).toEqual({
+      status: "passed",
+      passer: true,
+      reasons: ["all-required-assertions-passed"],
+    });
+  });
+
+  it("fails on an optional assertion that failed, because the record validator would", () => {
+    // `validateVerificationRecord` 拒绝任何带 failed 断言的 passed 记录；判定只看
+    // required 子集会让 runner 得出 API 立刻会拒收的结论。
+    const verdict = judgeVerification({
+      refused: null,
+      timedOut: false,
+      exitCode: 0,
+      assertions: [
+        { id: "AC-01", outcome: "passed" },
+        { id: "AC-99", outcome: "failed" },
+      ],
+      requiredAssertions: ["AC-01"],
+    });
+    expect(verdict.status).toBe("failed");
+    expect(verdict.reasons[0]).toContain("AC-99");
+    // 与记录校验器的结论一致：同一份观测不能被判成通过。
+    const { errors } = validateVerificationRecord(
+      recordOf({
+        assertions: [
+          { id: "AC-01", outcome: "passed" },
+          { id: "AC-99", outcome: "failed" },
+        ],
+        uncovered: [],
+      }),
+    );
+    expect(errors["assertions"]).toBeDefined();
+  });
+
   it("passes only when every required assertion passed", () => {
     const verdict = judgeVerification({
       refused: null,
@@ -484,6 +544,49 @@ describe("RP-V02 the record has to be able to be what it claims", () => {
       recordOf({ assertions: [{ id: "AC-01", outcome: "failed" }] }),
     );
     expect(errors["assertions"]).toBeDefined();
+  });
+
+  it("refuses a 'passed' that contains an assertion nobody ran", () => {
+    const { errors } = validateVerificationRecord(
+      recordOf({
+        assertions: [
+          { id: "AC-01", outcome: "passed" },
+          { id: "AC-02", outcome: "missing" },
+        ],
+      }),
+    );
+    expect(errors["assertions"]).toContain("未执行");
+  });
+
+  it("refuses a malformed repositoryCheck instead of quietly dropping it", () => {
+    // 这段校验原先在 `if (Object.keys(errors).length > 0) return` 之后执行，
+    // 所以非法值只写进 errors、record 仍然非空，assertVerificationRecord 直接放行。
+    for (const broken of [
+      { argv: [] },
+      { argv: ["x"], durationMs: Number.NaN },
+      { argv: ["x"], exitCode: 1.5 },
+      { argv: [123] },
+    ]) {
+      expect(() => assertVerificationRecord(recordOf({ repositoryCheck: broken }))).toThrow(
+        VerificationResultError,
+      );
+    }
+  });
+
+  it("refuses digests, entry points and timestamps it cannot stand behind", () => {
+    expect(validateVerificationRecord(recordOf({ imageDigest: "" })).errors["imageDigest"]).toBeDefined();
+    expect(validateVerificationRecord(recordOf({ suiteDigest: "nothex" })).errors["suiteDigest"]).toBeDefined();
+    expect(
+      validateVerificationRecord(recordOf({ trustedEntry: "../../bin/sh" })).errors["trustedEntry"],
+    ).toBeDefined();
+    expect(validateVerificationRecord(recordOf({ startedAt: "not-a-date" })).errors["startedAt"]).toBeDefined();
+    const backwards = validateVerificationRecord(
+      recordOf({
+        startedAt: "2026-01-01T00:00:10.000Z",
+        finishedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    expect(backwards.errors["finishedAt"]).toContain("早于");
   });
 
   it("refuses a 'timed-out' whose flag says otherwise", () => {
@@ -1095,5 +1198,18 @@ describe("RP-V02 hashes are stable across platforms", () => {
 
   it("distinguishes two argv that concatenate the same way", () => {
     expect(commandFingerprint(["a", "b"])).not.toBe(commandFingerprint(["ab"]));
+  });
+
+  it("agrees with node:crypto at every padding boundary, including len % 64 === 55", async () => {
+    // The 9-byte padding tail (0x80 + uint64 length) fits in the current block at
+    // exactly `len % 64 === 55`. Allocating an extra block there produced digests
+    // that matched no other SHA-256 implementation.
+    const { createHash: nodeHash } = await import("node:crypto");
+    for (let length = 0; length <= 200; length += 1) {
+      const message = "a".repeat(length);
+      expect(sha256Hex(message), `length ${length}`).toBe(
+        nodeHash("sha256").update(message, "utf8").digest("hex"),
+      );
+    }
   });
 });

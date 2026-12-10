@@ -324,9 +324,11 @@ export function forecast(input: ForecastInput): ForecastResult {
   const horizon = new Date(now.getTime() + horizonDays * 24 * MS_PER_HOUR);
 
   // Pass one: fixed points. Anything already started, already done, or pinned
-  // to a day claims its slot before the scheduler looks for room.
+  // to a day claims its slot before the scheduler looks for room. Pinned tasks
+  // are still subject to their dependencies and to `notBefore`, so they get the
+  // predecessor entries the elastic pass uses.
   for (const task of order) {
-    const entry = placeFixed(task, calendars, occupancy, now, horizon);
+    const entry = placeFixed(task, predecessors.get(task.workOrderId)!, entries, calendars, occupancy, now, horizon);
     if (entry !== null) entries.set(task.workOrderId, entry);
   }
 
@@ -342,7 +344,14 @@ export function forecast(input: ForecastInput): ForecastResult {
   const ordered = order.map((task) => entries.get(task.workOrderId)!);
   const placed = ordered.filter((entry) => entry.start !== null);
   const starts = placed.map((entry) => entry.start!).sort();
-  const ends = placed.map((entry) => entry.end!).sort();
+  // `end` may legitimately be `null` (in progress, or completed without a finish
+  // time). `.sort()` coerces `null` to the string "null", which sorts after every
+  // ISO timestamp — so `printable end` used to become `null` whenever any such
+  // entry existed, wiping the forecast's span.
+  const ends = ordered
+    .filter((entry) => entry.end !== null)
+    .map((entry) => entry.end!)
+    .sort();
 
   let demanded = 0;
   for (const task of input.tasks) {
@@ -427,6 +436,8 @@ function topologicalOrder(
 /** Handles done / in-flight / pinned tasks. Returns null when nothing is fixed. */
 function placeFixed(
   task: ForecastTask,
+  predecessors: readonly string[],
+  entries: Map<string, ForecastEntry>,
   calendars: Map<string, WorkingCalendar>,
   occupancy: Map<string, Reservation[]>,
   now: Date,
@@ -475,13 +486,69 @@ function placeFixed(
     const calendar = calendars.get(resourceKey(task.resource));
     if (calendar === undefined) return null;
 
-    const from = startOfLocalDay(calendar, task.plannedStart);
+    // A pin is a preference about *when*, not a licence to run ahead of the work
+    // it depends on or before its `notBefore`. Both push the earliest acceptable
+    // start forward; the pinned day only caps how far the search may look.
+    let earliest = startOfLocalDay(calendar, task.plannedStart);
+    if (task.notBefore !== null && task.notBefore !== undefined) {
+      const notBefore = parseInstant(task.notBefore, "notBefore");
+      if (notBefore.getTime() > earliest.getTime()) earliest = notBefore;
+    }
+    const blocking: string[] = [];
+    for (const pred of predecessors) {
+      const entry = entries.get(pred);
+      if (entry !== undefined && entry.reason === "completed" && entry.end === null) continue;
+      if (entry === undefined || entry.end === null) {
+        blocking.push(pred);
+        continue;
+      }
+      const end = new Date(entry.end);
+      if (end.getTime() > earliest.getTime()) earliest = end;
+    }
+    if (blocking.length > 0) {
+      return {
+        ...base,
+        start: null,
+        end: null,
+        startLocalDate: null,
+        reason: "dependency_unknown",
+        blockingDependencies: blocking.sort(),
+        conflictWith: null,
+        placedHours: 0,
+      };
+    }
+
     // Only that local day: a pinned task cannot borrow tomorrow's hours, so the
     // search window must end where the day ends.
     const nextDay = startOfLocalDay(calendar, addDays(task.plannedStart, 1));
+    if (earliest.getTime() >= nextDay.getTime()) {
+      // The dependency or `notBefore` already pushed the start past the pinned
+      // day. There is no window left to search, and saying `resource_conflict`
+      // would send someone to look at capacity for a date problem.
+      return {
+        ...base,
+        start: null,
+        end: null,
+        startLocalDate: null,
+        reason: "no_capacity",
+        conflictWith: null,
+        placedHours: 0,
+      };
+    }
     const until = nextDay > horizon ? horizon : nextDay;
-    const free = freeWindows(calendar, task.resource, from, until, occupancy);
-    const taken = take(free, from, { allowSpan: false })(hours * 60);
+    if (earliest.getTime() >= until.getTime()) {
+      return {
+        ...base,
+        start: null,
+        end: null,
+        startLocalDate: null,
+        reason: "no_capacity",
+        conflictWith: null,
+        placedHours: 0,
+      };
+    }
+    const free = freeWindows(calendar, task.resource, earliest, until, occupancy);
+    const taken = take(free, earliest, { allowSpan: false })(hours * 60);
     if (taken === null) {
       return {
         ...base,
@@ -489,7 +556,7 @@ function placeFixed(
         end: null,
         startLocalDate: null,
         reason: "resource_conflict",
-        conflictWith: blockerFor(free, occupancy.get(resourceKey(task.resource)) ?? [], from),
+        conflictWith: blockerFor(free, occupancy.get(resourceKey(task.resource)) ?? [], earliest),
         placedHours: 0,
       };
     }
@@ -536,17 +603,29 @@ function placeFixed(
   if (task.resource != null) {
     const calendar = calendars.get(resourceKey(task.resource));
     if (calendar !== undefined) {
-      const until = horizonOf(startedAt, hours);
+      // The remaining work can only start once, at the later of when it actually
+      // started and now. Anchoring the search horizon at `startedAt` made a task
+      // that began three weeks ago with two hours left look for room entirely in
+      // the past, so it could never be forecast at all.
+      const anchor = startedAt.getTime() < now.getTime() ? now : startedAt;
+      const until = horizonOf(anchor, hours);
+      // Hours already spent are real work: charge them, or a parallel task gets
+      // booked into time that was actually worked.
+      if (startedAt.getTime() < now.getTime()) {
+        for (const window of workingIntervalsSafe(calendar, task.resource, startedAt, now)) {
+          reserve(occupancy, resourceKey(task.resource), window, task.workOrderId);
+        }
+      }
       const free = freeWindows(
         calendar,
         task.resource,
-        startedAt,
+        anchor,
         until > horizon ? horizon : until,
         occupancy,
       );
       // `estimateHours` on a started task is the work that is *left*, so the
       // placement starts now rather than at the original start.
-      const taken = take(free, startedAt < now ? now : startedAt, { allowSpan: true })(hours * 60);
+      const taken = take(free, anchor, { allowSpan: true })(hours * 60);
       if (taken !== null) {
         reserve(occupancy, resourceKey(task.resource), taken, task.workOrderId);
         return {
@@ -631,6 +710,10 @@ function placeElastic(
   let earliest = now;
   for (const pred of predecessors) {
     const entry = entries.get(pred);
+    // `completed` with no `actualEnd` is finished without a recorded finish time:
+    // it constrains nobody, and inventing an end would be a lie. Only a genuinely
+    // unknowable predecessor (no entry, or one that has not been placed) blocks.
+    if (entry !== undefined && entry.reason === "completed" && entry.end === null) continue;
     if (entry === undefined || entry.end === null) {
       unknown.push(pred);
       continue;
@@ -764,14 +847,18 @@ function blockerFor(
   busy: readonly Reservation[],
   earliest: Date,
 ): string | null {
-  const freeMinutes = free
-    .filter((window) => window.end.getTime() > earliest.getTime())
-    .reduce((sum, window) => sum + window.minutes, 0);
-  if (freeMinutes > 0) return null;
-  const held = busy
+  // The question is "who is in the way", not "is the day empty". A day with two
+  // free hours left cannot host a four-hour task, and the old `freeMinutes > 0`
+  // short-circuit reported no conflict at all in exactly that case — the one a
+  // reader needs the owner's name for. Callers only reach here after `take`
+  // failed, so the earliest acceptable instant is the right place to look.
+  void free;
+  const overlapping = busy
     .filter((block) => block.end.getTime() > earliest.getTime())
     .sort((a, b) => a.start.getTime() - b.start.getTime());
-  return held.length === 0 ? null : held[0]!.workOrderId;
+  // No overlap means the calendar simply has too few hours left that day; there
+  // is no single work order to blame.
+  return overlapping.length === 0 ? null : overlapping[0]!.workOrderId;
 }
 
 /** Local date helpers surfaced for callers that build labels from the result. */

@@ -238,6 +238,14 @@ function resolveWeight(
   }
 
   if (item.estimateHours !== undefined && item.estimateHours !== null) {
+    // `NaN <= 0` and `Infinity <= 0` are both false, so the guard below let a
+    // non-finite estimate through and turned `totalWeight` into NaN/Infinity —
+    // poisoning the percentage for every other order in the feature. A non-finite
+    // estimate is a broken input, not an uncountable order, so it throws; a
+    // zero-or-negative one keeps its existing "counts for nothing" answer.
+    if (!Number.isFinite(item.estimateHours)) {
+      throw new ProgressError(`进度权重必须是有限数字：items.${item.workOrderId}.estimateHours`);
+    }
     if (item.estimateHours <= 0) return { reason: "uncountable" };
     return { weight: item.estimateHours };
   }

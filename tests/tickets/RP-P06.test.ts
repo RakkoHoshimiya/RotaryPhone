@@ -658,3 +658,25 @@ describe("input validation", () => {
     ).toThrow(ProgressError);
   });
 });
+
+describe("featureProgress 的权重边界（审查回归）", () => {
+  it("非有限的 estimateHours 会抛错，而不是把整个功能进度变成 NaN", () => {
+    // `NaN <= 0` 和 `Infinity <= 0` 都是 false，原来那道判断放它们过去了，
+    // 随后 totalWeight 变成 NaN/Infinity，percent 连同其他工单一起失真。
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() =>
+        featureProgress([item({ workOrderId: "A", estimateHours: bad })]),
+      ).toThrow(ProgressError);
+    }
+  });
+
+  it("零或负的估算仍然是 uncountable，不升级成错误", () => {
+    // 0 小时不是坏输入，是「这条不参与分母」：结果应当落在 excluded，而不是抛错，
+    // 且 totalWeight 必须是有限的 0（percent 为 null 表示没有可用分母）。
+    const progress = featureProgress([item({ workOrderId: "A", estimateHours: 0 })]);
+    expect(progress.excluded).toEqual([{ workOrderId: "A", reason: "uncountable" }]);
+    expect(progress.totalWeight).toBe(0);
+    expect(progress.hasBaseline).toBe(false);
+    expect(progress.percent).toBeNull();
+  });
+});

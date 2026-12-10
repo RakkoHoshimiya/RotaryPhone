@@ -198,9 +198,27 @@ export class VerificationResultError extends Error {
 
 const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+/**
+ * `sha256:<hex>` or the immutable `repo/path@sha256:<hex>` reference form. A
+ * bare 64-hex digest is also accepted because the runner's `assertProfile`
+ * stores it that way (`verification-profile.json` carries the hex directly).
+ */
+const IMAGE_DIGEST_PATTERN =
+  /^(?:[0-9a-f]{64}|sha256:[0-9a-f]{64}|[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64})$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The entry point runs inside the suite directory, so it must name something
+ * inside it. Same rule the runner applies in `assertProfile`: no absolute path
+ * and no segment that walks up.
+ */
+function isSafeRelativeEntry(value: string): boolean {
+  if (value.startsWith("/") || value.startsWith("\\")) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false;
+  return !value.split(/[\\/]+/).includes("..");
 }
 
 function text(value: unknown, field: string, max: number, errors: VerificationFieldErrors): string | null {
@@ -392,6 +410,36 @@ export function validateVerificationRecord(input: unknown): {
 
   const startedAt = text(input["startedAt"], "startedAt", 40, errors);
   const finishedAt = text(input["finishedAt"], "finishedAt", 40, errors);
+  // A record is a claim about a run that happened, so both ends must be parseable
+  // instants and the run must not finish before it starts. Unvalidated strings
+  // here used to flow straight into the review pages.
+  const startedMs = startedAt === null ? Number.NaN : Date.parse(startedAt);
+  if (startedAt !== null && !Number.isFinite(startedMs)) {
+    errors["startedAt"] = "必须是可解析的 ISO 时间";
+  }
+  const finishedMs = finishedAt === null ? Number.NaN : Date.parse(finishedAt);
+  if (finishedAt !== null && !Number.isFinite(finishedMs)) {
+    errors["finishedAt"] = "必须是可解析的 ISO 时间";
+  }
+  if (Number.isFinite(startedMs) && Number.isFinite(finishedMs) && finishedMs < startedMs) {
+    errors["finishedAt"] = "结束时间不能早于开始时间";
+  }
+
+  // These three identify *what* ran. Defaulting a missing one to `""` made an
+  // unattributable record indistinguishable from a real one downstream.
+  const imageDigest = text(input["imageDigest"], "imageDigest", 200, errors);
+  if (imageDigest !== null && !IMAGE_DIGEST_PATTERN.test(imageDigest)) {
+    errors["imageDigest"] = "必须是 64 位十六进制摘要，或 repo@sha256:<64 位十六进制>";
+  }
+  const suiteDigest = text(input["suiteDigest"], "suiteDigest", 64, errors);
+  if (suiteDigest !== null && !SHA256_PATTERN.test(suiteDigest)) {
+    errors["suiteDigest"] = "必须是 64 位十六进制";
+  }
+  const trustedEntry = text(input["trustedEntry"], "trustedEntry", 200, errors);
+  if (trustedEntry !== null && !isSafeRelativeEntry(trustedEntry)) {
+    errors["trustedEntry"] = "必须是套件目录内的相对路径";
+  }
+
   const refusal =
     input["refusal"] === null || input["refusal"] === undefined ? null : input["refusal"];
   if (
@@ -410,6 +458,11 @@ export function validateVerificationRecord(input: unknown): {
     if (assertions.some((entry) => entry.outcome === "failed")) {
       errors["assertions"] = "通过的验证不能含失败的断言";
     }
+    // Symmetrical with `failed`: a required assertion reported as `missing` is
+    // "we did not do this one", which is exactly what a pass may not carry.
+    if (assertions.some((entry) => entry.outcome === "missing")) {
+      errors["assertions"] = "通过的验证不能含未执行的断言";
+    }
   }
   if (status === "timed-out" && timedOut !== true) {
     errors["timedOut"] = "结论是超时但记录说没超时";
@@ -420,6 +473,11 @@ export function validateVerificationRecord(input: unknown): {
   if (status !== "refused" && refusal !== null) {
     errors["refusal"] = "非拒绝的记录不能带原因码";
   }
+
+  // Read *before* the early return. Building it inside the record literal meant an
+  // invalid `repositoryCheck` only appended to `errors` after the return had
+  // already been skipped, so `assertVerificationRecord` let it through.
+  const repositoryCheck = readRepositoryCheck(input["repositoryCheck"], errors);
 
   if (Object.keys(errors).length > 0) return { record: null, errors };
 
@@ -443,7 +501,7 @@ export function validateVerificationRecord(input: unknown): {
     uncovered,
     logSha256: logSha256 as string,
     logBytes: logBytes as number,
-    repositoryCheck: readRepositoryCheck(input["repositoryCheck"], errors),
+    repositoryCheck,
     refusal: (refusal as VerificationRefusal | null) ?? null,
     refusalDetail:
       input["refusalDetail"] === null || input["refusalDetail"] === undefined
@@ -468,12 +526,47 @@ function readRepositoryCheck(value: unknown, errors: VerificationFieldErrors): R
     errors["repositoryCheck.argv"] = "必须是至少含一项的字符串数组";
     return null;
   }
+  if (argvRaw.length > MAX_COMMAND_ARGS) {
+    errors["repositoryCheck.argv"] = `最多 ${MAX_COMMAND_ARGS} 项`;
+    return null;
+  }
+  const argv: string[] = [];
+  for (const [index, entry] of argvRaw.entries()) {
+    if (typeof entry !== "string") {
+      errors[`repositoryCheck.argv[${index}]`] = "必须是字符串";
+      return null;
+    }
+    if (entry.length > MAX_ARG_LENGTH) {
+      errors[`repositoryCheck.argv[${index}]`] = `最多 ${MAX_ARG_LENGTH} 个字符`;
+      return null;
+    }
+    if (entry.includes("\u0000")) {
+      errors[`repositoryCheck.argv[${index}]`] = "不能包含 NUL 字节";
+      return null;
+    }
+    argv.push(entry);
+  }
+  const rawExitCode = value["exitCode"];
+  if (rawExitCode !== null && rawExitCode !== undefined) {
+    if (typeof rawExitCode !== "number" || !Number.isInteger(rawExitCode)) {
+      errors["repositoryCheck.exitCode"] = "必须是整数或 null";
+      return null;
+    }
+  }
+  const rawDuration = value["durationMs"] ?? 0;
+  if (typeof rawDuration !== "number" || !Number.isFinite(rawDuration) || rawDuration < 0) {
+    errors["repositoryCheck.durationMs"] = "必须是非负有限数字";
+    return null;
+  }
+  if (rawDuration > MAX_DURATION_MS) {
+    errors["repositoryCheck.durationMs"] = `不能超过 ${MAX_DURATION_MS} 毫秒`;
+    return null;
+  }
   return {
-    argv: argvRaw.map((entry) => String(entry)),
-    exitCode:
-      value["exitCode"] === null || value["exitCode"] === undefined ? null : Number(value["exitCode"]),
+    argv,
+    exitCode: rawExitCode === null || rawExitCode === undefined ? null : rawExitCode,
     timedOut: value["timedOut"] === true,
-    durationMs: Number(value["durationMs"] ?? 0),
+    durationMs: rawDuration,
   };
 }
 
@@ -525,13 +618,26 @@ export function judgeVerification(input: {
     reasons.push(`exit-code:${input.exitCode}`);
     return { status: "failed", passer: false, reasons };
   }
-  const byId = new Map(input.assertions.map((entry) => [entry.id, entry]));
-  const uncovered = input.requiredAssertions.filter((id) => !byId.has(id));
+  const byId = new Map(
+    input.assertions.map((entry) => [normaliseAssertionId(entry.id) ?? entry.id, entry]),
+  );
+  const required = input.requiredAssertions.map((id) => normaliseAssertionId(id) ?? id);
+  // `missing` is not absence of a report, it is a report that the assertion was
+  // not exercised. Counting only `!byId.has(id)` let a caller satisfy a
+  // required assertion by admitting it never ran.
+  const uncovered = required.filter(
+    (id) => !byId.has(id) || byId.get(id)?.outcome === "missing",
+  );
   if (uncovered.length > 0) {
     reasons.push(`uncovered:${uncovered.join(",")}`);
     return { status: "uncovered", passer: false, reasons };
   }
-  const failed = input.requiredAssertions.filter((id) => byId.get(id)?.outcome === "failed");
+  // Any failed assertion fails the run, required or not: `validateVerificationRecord`
+  // refuses a `passed` record that carries one, so judging on the required subset
+  // alone produced judgements the record validator would immediately reject.
+  const failed = input.assertions
+    .filter((entry) => entry.outcome === "failed")
+    .map((entry) => normaliseAssertionId(entry.id) ?? entry.id);
   if (failed.length > 0) {
     reasons.push(`assertions-failed:${failed.join(",")}`);
     return { status: "failed", passer: false, reasons };
@@ -634,7 +740,12 @@ function sha256(message: Uint8Array): Uint8Array {
   ]);
   const length = message.length;
   const bitLength = length * 8;
-  const padded = new Uint8Array((((length + 9) >> 6) + 1) << 6);
+  // `0x80` (1 byte) + the 64-bit length (8 bytes) is 9 bytes of overhead, but a
+  // message that already leaves room for those 9 bytes in its final block must
+  // not gain another one. `length + 8` (not `+ 9`) is the count that decides how
+  // many blocks are needed: at `length % 64 === 55` the old `+ 9` allocated an
+  // extra all-zero block and produced a digest that matched no other SHA-256.
+  const padded = new Uint8Array((((length + 8) >> 6) + 1) << 6);
   padded.set(message);
   padded[length] = 0x80;
   const view = new DataView(padded.buffer);

@@ -630,6 +630,11 @@ describe("RP-R06 projection without a database", () => {
     expect(body.bodyMarkdown).toContain("alice@example.test");
     expect(body.bodyMarkdown).toContain("缺少浏览器测试证据");
     expect(body.bodyMarkdown).not.toContain(CLOSURE_PENDING_TEXT);
+    // The view is also JSON, not just markdown. A reviewed closure carrying
+    // "尚未结单。" in `note` would contradict itself for anyone rendering the
+    // field directly — the markdown renderer skips it, a generic consumer does not.
+    expect(body.closure.note).not.toBe(CLOSURE_ABSENT_TEXT);
+    expect(body.closure.note).toBe("");
   });
 
   it("renders both blocks' timestamps in the same zone", () => {

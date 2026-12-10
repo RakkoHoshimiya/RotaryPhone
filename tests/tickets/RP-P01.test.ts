@@ -6,6 +6,7 @@ import {
   capacityHours,
   dayIntervals,
   daysBetween,
+  localClockOf,
   mergeClockIntervals,
   mergeWorkingIntervals,
   parseClockInterval,
@@ -111,8 +112,45 @@ describe("RP-P01 项目工作日历与资源可用时段", () => {
     it("takes the post-jump instant for a wall time that never happens", () => {
       const missing = wallTimeToUtc("2026-03-08", 150, "America/New_York");
       expect(missing.resolution).toBe("skipped");
-      // 02:30 does not exist; 07:30Z renders as 03:30 EDT.
-      expect(missing.instant.toISOString()).toBe("2026-03-08T06:30:00.000Z");
+      // 02:30 does not exist; 07:30Z renders as 03:30 EDT — after the gap, which is
+      // what shortens a window straddling the transition instead of dropping it.
+      expect(missing.instant.toISOString()).toBe("2026-03-08T07:30:00.000Z");
+    });
+
+    it("resolves the same three cases in zones whose transition is far from UTC", () => {
+      // The probe window used to be ±6h around the naive wall instant, which for
+      // UTC+10..+13 zones only ever sampled one side of the transition.
+      const aucklandFall = wallTimeToUtc("2026-04-05", 150, "Pacific/Auckland");
+      expect(aucklandFall.resolution).toBe("repeated");
+      // 01:30Z is 02:30 at +13 — the earlier of the two occurrences.
+      expect(aucklandFall.instant.toISOString()).toBe("2026-04-04T13:30:00.000Z");
+
+      const sydneyFall = wallTimeToUtc("2026-04-05", 150, "Australia/Sydney");
+      expect(sydneyFall.resolution).toBe("repeated");
+      expect(sydneyFall.instant.toISOString()).toBe("2026-04-04T15:30:00.000Z");
+
+      const aucklandSpring = wallTimeToUtc("2026-09-27", 150, "Pacific/Auckland");
+      expect(aucklandSpring.resolution).toBe("skipped");
+      expect(aucklandSpring.instant.toISOString()).toBe("2026-09-26T14:30:00.000Z");
+    });
+
+    it("never returns a skipped instant before the wall time it replaced", () => {
+      // 春季跳变若减去跳变后的偏移，得到的是跳变前一小时；跨跳变的时段会
+      // 因此 end <= start 而被整段丢弃。跳变后第一个存在的瞬间，其当地时钟
+      // 时间必须不早于被替换的那个墙上时间。
+      for (const [zone, date] of [
+        ["America/New_York", "2026-03-08"],
+        ["Europe/Berlin", "2026-03-29"],
+        ["Pacific/Auckland", "2026-09-27"],
+        ["Australia/Sydney", "2026-10-04"],
+      ] as const) {
+        const result = wallTimeToUtc(date, 150, zone);
+        expect(result.resolution, zone).toBe("skipped");
+        // 02:30 在跳变日不存在，因此落地时刻的当地时钟必须晚于 02:30。
+        const local = localClockOf(result.instant, zone);
+        expect(local.startsWith(date), `${zone}: ${local}`).toBe(true);
+        expect(local >= `${date}T03:00:00`, `${zone}: ${local}`).toBe(true);
+      }
     });
 
     it("refuses a wall time outside the day", () => {
@@ -168,6 +206,38 @@ describe("RP-P01 项目工作日历与资源可用时段", () => {
           "w",
         ),
       ).toThrow(/重叠/);
+    });
+
+    it("refuses adjacent pieces that would add up to a day or more", () => {
+      // 合并后 % 1440 会把 26 小时静默缩水成 2 小时；正好 24 小时又会变成
+      // start === end，被 parseClockInterval 当零长度时段拒掉。两者都该明确报错。
+      expect(() =>
+        mergeClockIntervals(
+          [
+            { start: "00:00", end: "12:00" },
+            { start: "12:00", end: "02:00" },
+          ],
+          "w",
+        ),
+      ).toThrow(/24 小时/);
+      expect(() =>
+        mergeClockIntervals(
+          [
+            { start: "02:00", end: "12:00" },
+            { start: "12:00", end: "02:00" },
+          ],
+          "w",
+        ),
+      ).toThrow(/24 小时/);
+    });
+
+    it("refuses 24:00 as a window start", () => {
+      expect(() => parseClockInterval({ start: "24:00", end: "02:00" }, "w")).toThrow(CalendarError);
+      // 作为结束仍然合法：它表示「当天午夜收工」。
+      expect(parseClockInterval({ start: "22:00", end: "24:00" }, "w")).toEqual({
+        start: 1320,
+        end: 1440,
+      });
     });
   });
 

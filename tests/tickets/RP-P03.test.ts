@@ -514,3 +514,123 @@ describe("RP-P03 subtractOccupancy", () => {
     expect(subtractOccupancy(original, [])).toEqual(original);
   });
 });
+
+describe("RP-P03 regressions found in review", () => {
+  it("lets a successor of a done task with no finish time still be scheduled", () => {
+    // `completed` with no `actualEnd` constrains nobody. Treating it as an
+    // unknown end marked every downstream task `dependency_unknown`, so no
+    // historical order could ever be planned behind.
+    const result = forecast(
+      input({
+        tasks: [
+          task({ workOrderId: "A", state: "done", actualStart: at("09:00"), actualEnd: null }),
+          task({ workOrderId: "B" }),
+        ],
+      }),
+    );
+    expect(entryFor(result, "A").reason).toBe("completed");
+    expect(entryFor(result, "B").reason).toBe("scheduled");
+    expect(localTime(entryFor(result, "B").start)).toBe("09:00");
+  });
+
+  it("does not let a pinned task run ahead of its dependency", () => {
+    // A pin says "prefer this day", it is not permission to start before the work
+    // it depends on. The old code ignored `predecessors` entirely for pinned tasks.
+    const result = forecast(
+      input({
+        tasks: [
+          task({ workOrderId: "A", estimateHours: 3, plannedStart: "2026-11-30" }),
+          task({ workOrderId: "B", estimateHours: 3, plannedStart: "2026-11-30" }),
+        ],
+        edges: [{ orderId: "B", dependsOnId: "A" }],
+      }),
+    );
+    expect(entryFor(result, "A").reason).toBe("scheduled");
+    // A holds 09:00–12:00, the whole working day, so B cannot also be pinned to
+    // that day and must not be placed before A finishes.
+    expect(entryFor(result, "B").reason).not.toBe("scheduled");
+    expect(entryFor(result, "B").start).toBeNull();
+  });
+
+  it("refuses to schedule a pinned task before its notBefore", () => {
+    const result = forecast(
+      input({
+        tasks: [task({ workOrderId: "A", plannedStart: "2026-11-30", notBefore: at("11:00") })],
+      }),
+    );
+    const a = entryFor(result, "A");
+    expect(a.reason).toBe("scheduled");
+    expect(localTime(a.start)).toBe("11:00");
+  });
+
+  it("reports no_capacity, not resource_conflict, when the pin is pushed past its day", () => {
+    // `notBefore` lands after the pinned day ends: there is no window to search,
+    // and calling that a resource conflict sends people to the wrong place.
+    const result = forecast(
+      input({
+        tasks: [
+          task({ workOrderId: "A", plannedStart: "2026-11-30", notBefore: at("09:00", "2026-12-01") }),
+        ],
+      }),
+    );
+    expect(entryFor(result, "A").reason).toBe("no_capacity");
+  });
+
+  it("forecasts the remaining work of a task that started long ago", () => {
+    // The horizon used to be anchored at `actualStart`, so a task that began three
+    // weeks ago with two hours left searched entirely in the past and never got an
+    // end at all.
+    const result = forecast(
+      input({
+        now: new Date(at("09:00")),
+        tasks: [
+          task({
+            workOrderId: "A",
+            state: "running",
+            actualStart: at("09:00", "2026-11-10"),
+            estimateHours: 2,
+          }),
+        ],
+      }),
+    );
+    const a = entryFor(result, "A");
+    expect(a.reason).toBe("in_progress");
+    // Placed from now, not from three weeks ago.
+    expect(localTime(a.start)).toBe("09:00");
+    expect(localTime(a.end)).toBe("11:00");
+  });
+
+  it("keeps the forecast span when a task has no end", () => {
+    // `.sort()` on a list containing `null` coerces it to the string "null", which
+    // sorts after every ISO timestamp, so `span.end` became `null` whenever an
+    // in-progress entry existed.
+    const result = forecast(
+      input({
+        now: new Date(at("09:30")),
+        tasks: [
+          task({ workOrderId: "A", state: "running", actualStart: at("09:00"), estimateHours: null }),
+          task({ workOrderId: "B", estimateHours: 1 }),
+        ],
+      }),
+    );
+    expect(entryFor(result, "A").end).toBeNull();
+    expect(result.span.end).not.toBeNull();
+    expect(localTime(result.span.end)).toBe("10:30");
+  });
+
+  it("names the work order in the way when the day is too short for the task", () => {
+    // 09:00–12:00 is three hours. A takes two, then a three-hour pinned task sees
+    // one free hour — `freeMinutes > 0` used to report no conflict at all.
+    const result = forecast(
+      input({
+        tasks: [
+          task({ workOrderId: "A", estimateHours: 2, plannedStart: "2026-11-30" }),
+          task({ workOrderId: "B", estimateHours: 3, plannedStart: "2026-11-30" }),
+        ],
+      }),
+    );
+    const b = entryFor(result, "B");
+    expect(b.reason).toBe("resource_conflict");
+    expect(b.conflictWith).toBe("A");
+  });
+});

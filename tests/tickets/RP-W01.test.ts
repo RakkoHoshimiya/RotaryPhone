@@ -70,8 +70,13 @@ describe("RP-W01 工单状态转移表", () => {
 
     it.each(allowed)("%s --%s--> %s", (from, event, to) => {
       const actorKind: ActorKind = from === "queued" && event === "start" ? system : human;
+      // `ready --start--> running` is the manual path: the business table says a
+      // human may start an authorized order straight from `ready`, while an agent
+      // order has to queue first. Probing that row with the default `agent` mode
+      // asserted an edge the table does not have.
+      const mode: ExecutionMode = from === "ready" && event === "start" ? "manual" : "agent";
       const reason = event === "reject" ? "验收证据不足" : undefined;
-      expect(call(from, event, { actorKind, reason }).next).toBe(to);
+      expect(call(from, event, { actorKind, mode, reason }).next).toBe(to);
     });
 
     it("业务表里没有任何状态-事件组合被遗漏或多余", () => {
@@ -122,7 +127,13 @@ describe("RP-W01 工单状态转移表", () => {
       expect(
         nextState({ from: "ready", event: "enqueue", mode: "manual", actorKind: human }),
       ).toBeNull();
-      // Agent 工单不能从 ready 直接 start，必须先 enqueue。
+      // Agent 工单不能从 ready 直接 start，必须先 enqueue 拿到原生确认。
+      expect(nextState({ from: "ready", event: "start", mode: "agent", actorKind: agent })).toBeNull();
+      expect(nextState({ from: "ready", event: "start", mode: "agent", actorKind: human })).toBeNull();
+      expect(nextState({ from: "ready", event: "start", mode: "agent", actorKind: system })).toBeNull();
+      expect(() => call("ready", "start", { mode: "agent", actorKind: agent })).toThrow(
+        /must enqueue before starting/,
+      );
       expect(call("ready", "start", { actorKind: human, mode: "manual" }).next).toBe("running");
       // queued 只有在原生确认（system）后才能 start。
       expect(nextState({ from: "queued", event: "start", mode: "agent", actorKind: agent })).toBeNull();
@@ -132,6 +143,31 @@ describe("RP-W01 工单状态转移表", () => {
     it("人工作业允许从 ready 开始", () => {
       const result = call("ready", "start", { mode: "manual", actorKind: human });
       expect(result.next).toBe("running");
+    });
+
+    it("refuses prototype-chain lookups instead of inventing an edge", () => {
+      // `TABLE["toString"]` 命中的是 Object.prototype 上的函数，过去被当成
+      // 「这条边存在」，于是返回 { next: undefined }。
+      for (const from of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
+        expect(() =>
+          assertTransition({
+            from: from as WorkOrderState,
+            event: "start",
+            mode: "agent",
+            actorKind: human,
+          }),
+        ).toThrow(IllegalTransitionError);
+      }
+      for (const event of ["toString", "constructor", "valueOf", "hasOwnProperty"]) {
+        expect(() =>
+          assertTransition({
+            from: "ready",
+            event: event as WorkOrderEvent,
+            mode: "manual",
+            actorKind: human,
+          }),
+        ).toThrow(IllegalTransitionError);
+      }
     });
   });
 

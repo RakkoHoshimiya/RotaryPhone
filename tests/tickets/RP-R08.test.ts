@@ -677,3 +677,25 @@ describe("RP-R08 the contract itself", () => {
     expect(errors["implementationSummary.libraries[0]"]).toContain("usage");
   });
 });
+
+describe("RP-R08 regressions found in review", () => {
+  it("explains a non-string summary instead of failing with an empty reason", () => {
+    // 过去这类输入既不进 `errors` 也不进 `missing`，调用方拿到的是
+    // `{ result: null, errors: {}, missing: [] }`：一次不知道为什么的失败。
+    const { result, errors, missing } = validateResultDeclaration(validResult({ summary: 123 }));
+    expect(result).toBeNull();
+    expect(errors["summary"]).toContain("字符串");
+    expect(missing).not.toContain("summary");
+    expect(Object.keys(errors).length).toBeGreaterThan(0);
+  });
+
+  it("refuses an assertion whose required arrays are simply absent", () => {
+    // 缺 `changedPathsClaim` / `openIssues` 时 result 会被自动填上 `[]`，
+    // 严格断言过去只看 `result === null`，于是一份不完整的声明照样通过。
+    for (const key of ["changedPathsClaim", "openIssues", "verificationClaim"] as const) {
+      const without = validResult();
+      delete without[key];
+      expect(() => assertResultDeclaration(without), key).toThrow(/缺少必填字段|结果声明不合法/);
+    }
+  });
+});

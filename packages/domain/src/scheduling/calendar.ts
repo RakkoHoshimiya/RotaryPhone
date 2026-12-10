@@ -295,11 +295,19 @@ export function wallTimeToUtc(date: string, minutes: number, timeZone: string): 
   const wall = Date.UTC(parts.year, parts.month - 1, parts.day) + minutes * MS_PER_MINUTE;
 
   // Probe well outside any transition in progress so the two candidates bracket
-  // it rather than landing on the same side.
+  // it rather than landing on the same side. The window has to cover the whole
+  // range of IANA offsets (UTC-12..UTC+14), not just the ±6h a European or
+  // American transition needs: for `Pacific/Auckland` the real switch is 12–13
+  // hours away from the naive wall instant, and a ±6h window sampled only one
+  // side of it, so a fall-back hour there was reported as `unique`.
+  const estimatedOffset = zoneOffsetMs(new Date(wall), zone);
+  const approx = wall - estimatedOffset;
   const offsets = new Set<number>([
-    zoneOffsetMs(new Date(wall - 6 * 3_600_000), zone),
-    zoneOffsetMs(new Date(wall), zone),
-    zoneOffsetMs(new Date(wall + 6 * 3_600_000), zone),
+    zoneOffsetMs(new Date(approx - 24 * 3_600_000), zone),
+    zoneOffsetMs(new Date(approx - 6 * 3_600_000), zone),
+    zoneOffsetMs(new Date(approx), zone),
+    zoneOffsetMs(new Date(approx + 6 * 3_600_000), zone),
+    zoneOffsetMs(new Date(approx + 24 * 3_600_000), zone),
   ]);
 
   const candidates: number[] = [];
@@ -317,11 +325,18 @@ export function wallTimeToUtc(date: string, minutes: number, timeZone: string): 
     return { instant: new Date(Math.min(...candidates)), resolution: "repeated" };
   }
 
-  // Nothing resolved it: the wall time falls inside a spring-forward gap. Take
-  // the instant the clock jumps to — the first moment that exists — so a window
-  // straddling the transition is shortened instead of vanishing.
-  const after = zoneOffsetMs(new Date(wall + 6 * 3_600_000), zone);
-  return { instant: new Date(wall - after), resolution: "skipped" };
+  // Nothing resolved it: the wall time falls inside a spring-forward gap. Shift it
+  // forward past the gap so a window straddling the transition is shortened
+  // instead of vanishing.
+  //
+  // The offset *before* the jump is the one that must be subtracted. `before` is
+  // the smaller of the two offsets, so `wall - before` lands after the gap (02:30
+  // on a 02:00→03:00 jump becomes 03:30, i.e. 07:30Z in New York). Subtracting
+  // the post-jump offset instead moved the instant an hour *backwards*, to 01:30
+  // local — and a window spanning the gap then ended before it started, so it was
+  // dropped entirely.
+  const before = zoneOffsetMs(new Date(approx - 24 * 3_600_000), zone);
+  return { instant: new Date(wall - before), resolution: "skipped" };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -337,6 +352,12 @@ export function parseClockInterval(
   field: string,
 ): { start: number; end: number } {
   const start = parseClockMinutes(interval.start, `${field}.start`);
+  // `24:00` is a legal *end* ("closes at midnight") but never a start: a window
+  // beginning at `24:00` has no hour left in the day to belong to, and letting it
+  // through produced merged spans past 1440 that the formatter truncated.
+  if (start === MINUTES_PER_DAY) {
+    throw new CalendarError(`${field}.start 不能是 24:00`, `${field}.start`);
+  }
   const rawEnd = parseClockMinutes(interval.end, `${field}.end`);
   // Equal endpoints are the one spelling that cannot mean "wrapped": a 24-hour
   // window is written `00:00–24:00`, so `22:00–22:00` is a typo, not a shift.
@@ -385,7 +406,19 @@ export function mergeClockIntervals(
       );
     }
     if (last && interval.start === last.end) {
-      merged[merged.length - 1] = { start: last.start, end: interval.end };
+      // A day's windows total at most 24 hours. Two adjacent pieces that would
+      // span more than that (e.g. `00:00–12:00` next to `12:00–02:00`) cannot be
+      // one window: reporting it modulo the day would silently shrink it to the
+      // last couple of hours, and a full 24-hour sum would come back as
+      // `start === end`, which `parseClockInterval` rejects as zero length.
+      const mergedEnd = interval.end;
+      if (mergedEnd - last.start >= MINUTES_PER_DAY) {
+        throw new CalendarError(
+          `${field} 的相邻时段 ${formatClockMinutes(last.start)}–${formatClockMinutes(mergedEnd)} 合计达到或超过 24 小时`,
+          field,
+        );
+      }
+      merged[merged.length - 1] = { start: last.start, end: mergedEnd };
       continue;
     }
     merged.push({ start: interval.start, end: interval.end });

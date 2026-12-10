@@ -235,3 +235,80 @@ describe("RP-H03 统一 Harness 事件与接口类型", () => {
     expect(seen).toEqual([]);
   });
 });
+
+describe("RP-H03 regressions found in review", () => {
+  it("把 snake_case 与表头写法的敏感字段也当作同一个字段", () => {
+    // 原生协议里叫 `reasoning_content`、`api_key`、`raw_event`，HTTP 头叫
+    // `Authorization`；只做精确驼峰匹配等于让它们全部溜过去。
+    expect(findForbiddenFields({ reasoning_content: "chain" })).toEqual(["$.reasoning_content"]);
+    expect(findForbiddenFields({ api_key: "sk-live" })).toEqual(["$.api_key"]);
+    expect(findForbiddenFields({ raw_event: {} })).toEqual(["$.raw_event"]);
+    expect(findForbiddenFields({ Authorization: "Bearer x" })).toEqual(["$.Authorization"]);
+    expect(findForbiddenFields({ "api-key": "x" })).toEqual(["$.api-key"]);
+  });
+
+  it("遇到循环引用只报一次，而不是把栈撑爆", () => {
+    const cyclic: Record<string, unknown> = { token: "x" };
+    cyclic["self"] = cyclic;
+    expect(findForbiddenFields(cyclic)).toEqual(["$.token"]);
+
+    const list: unknown[] = [];
+    list.push(list);
+    expect(() => findForbiddenFields(list)).not.toThrow();
+  });
+
+  it("按类别校验必填载荷，而不是只看 type/at/session", () => {
+    const session = { sessionId: "sess-1", harness: "codex" };
+    // 缺 activity：过去只要 type/at/session 对就通过，消费方一读就 TypeError。
+    expect(isNormalizedEvent({ type: "activity", at: AT, session, turnId: null })).toBe(false);
+    expect(
+      isNormalizedEvent({
+        type: "activity",
+        at: AT,
+        session,
+        turnId: null,
+        activity: { kind: "not-a-kind", text: null, tool: null },
+      }),
+    ).toBe(false);
+    expect(
+      isNormalizedEvent({
+        type: "activity",
+        at: AT,
+        session,
+        turnId: null,
+        activity: { kind: "message", text: "hi", tool: null },
+      }),
+    ).toBe(true);
+
+    // 未知 harness 与缺 stopReason 的 ended 事件都不算合法。
+    expect(isNormalizedEvent({ type: "session", at: AT, session: { sessionId: "s", harness: "other" } })).toBe(false);
+    expect(isNormalizedEvent({ type: "ended", at: AT, session, turnId: null, error: null })).toBe(false);
+    expect(
+      isNormalizedEvent({
+        type: "ended",
+        at: AT,
+        session,
+        turnId: null,
+        stopReason: "completed",
+        error: null,
+      }),
+    ).toBe(true);
+
+    // approval 需要 approvalId、scope 与 summary。
+    expect(isNormalizedEvent({ type: "approval", at: AT, session, approvalId: "", scope: "read", summary: "x" })).toBe(false);
+    expect(
+      isNormalizedEvent({
+        type: "approval",
+        at: AT,
+        session,
+        approvalId: "appr-1",
+        scope: "read",
+        summary: "读一个文件",
+      }),
+    ).toBe(true);
+
+    // unknown 需要 nativeType。
+    expect(isNormalizedEvent({ type: "unknown", at: AT, session })).toBe(false);
+    expect(isNormalizedEvent({ type: "unknown", at: AT, session, nativeType: "session/update" })).toBe(true);
+  });
+});
