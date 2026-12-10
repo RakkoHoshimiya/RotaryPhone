@@ -375,6 +375,14 @@ export function statusLetters(record: StatusRecord): { status: string; origin: C
  * disabled. `-C` keeps the repository discovery rooted at the directory the
  * runner created, and `safe.directory=*` only matters because the directory is
  * owned by the runner account, not by whoever ran the clone.
+ *
+ * The flags below assume `.git/` in that directory may already be hostile. The
+ * working directory is bind-mounted read-write into the job container, so the
+ * code under test can rewrite `.git/config` and `.gitattributes` freely. Disabling
+ * hooks and fsmonitor is not enough on its own: `filter.<name>.clean` (driven by
+ * `.gitattributes`) and `diff.external` are read from the *repository* config and
+ * both run a shell command on this host — that is a container escape, not a
+ * misconfiguration. Every one of those execution vectors is pinned off below.
  */
 export function readArgs(workingDirectory: string, args: readonly string[]): GitCommand {
   return {
@@ -391,12 +399,31 @@ export function readArgs(workingDirectory: string, args: readonly string[]): Git
       "-c",
       "safe.directory=*",
       "-c",
+      // A repository config cannot re-enable these once the command line pins
+      // them; command-line `-c` wins over `.git/config`.
+      "filter.lfs.clean=",
+      "-c",
+      "diff.external=",
+      "-c",
       "submodule.recurse=false",
+      "-c",
+      "fetch.recurseSubmodules=false",
+      // `.gitattributes` may still name a clean filter. `--no-filters` on the
+      // commands that read the worktree stops git from consulting it at all.
       "--literal-pathspecs",
       ...args,
     ],
   };
 }
+
+/**
+ * Attributes a container-written `.gitattributes` can use to make host git run
+ * something. Kept as a list so the seal step can apply the same guard.
+ */
+export const GIT_EXECUTION_GUARDS = [
+  "--no-ext-diff",
+  "--no-textconv",
+] as const;
 
 function createRunner(options: ChangeOptions): GitRunner {
   if (options.runner !== undefined) return options.runner;

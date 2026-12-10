@@ -245,6 +245,13 @@ export class WorkspacePreparer {
     const workingDirectory = join(runDirectory, "work");
     const taskDirectory = join(runDirectory, "task");
     const outputDirectory = join(runDirectory, "out");
+    // Git metadata lives *beside* the worktree, not inside it. The worktree is
+    // bind-mounted read-write into the job container, so anything it can reach it
+    // can rewrite — and `filter.<name>.clean` in `.git/config` plus a matching
+    // `.gitattributes` makes the host run a shell command when it later stats or
+    // stages the tree. Keeping `.git` outside the mount removes that whole class
+    // of escape instead of trying to out-guess it with flags.
+    const gitDirectory = join(runDirectory, "git");
 
     await assertPathFree(runDirectory);
 
@@ -279,6 +286,8 @@ export class WorkspacePreparer {
       // `--no-hardlinks` keeps the clone's objects independent of the mirror, so
       // nothing the job does can reach back into the shared bare repository.
       // `--no-checkout` lets the checkout be a separate, verifiable step.
+      // `--separate-git-dir` leaves a one-line `gitdir:` pointer in the worktree
+      // and keeps the actual repository outside the container's mount.
       const clone = await this.git([
         "clone",
         "--quiet",
@@ -287,6 +296,7 @@ export class WorkspacePreparer {
         "--no-tags",
         "--config",
         "core.hooksPath=/dev/null",
+        `--separate-git-dir=${gitDirectory}`,
         mirrorPath,
         workingDirectory,
       ]);
@@ -411,14 +421,29 @@ export class WorkspacePreparer {
       .map((line) => line.trimEnd())
       .filter((line) => line !== "");
 
-    const gitDirectory = join(manifest.workingDirectory, ".git");
-    const gitInfo = await stat(gitDirectory).catch(() => null);
-    if (gitInfo === null || !gitInfo.isDirectory()) {
-      // A `.git` *file* means the workspace points its metadata at some other
-      // repository — the one thing a per-run clone exists to prevent.
+    // `.git` must be a *file* pointing outside the worktree. A directory means
+    // the metadata is inside the tree the container can write to, which is what
+    // `--separate-git-dir` exists to prevent; a missing one means the workspace
+    // is not a clone at all.
+    const gitEntry = join(manifest.workingDirectory, ".git");
+    const pointer = await import("node:fs/promises")
+      .then((fs) => fs.readFile(gitEntry, "utf8"))
+      .catch(() => null);
+    if (pointer === null) {
       throw new WorkspaceError(
         "io-failed",
-        `工作区的 .git 不是独立目录（可能指向共享仓库）：${gitDirectory}`,
+        `工作区缺少 .git 指针文件（元数据可能落在工作树内）：${gitEntry}`,
+      );
+    }
+    const pointedAt = /^gitdir:\s*(.+)$/m.exec(pointer)?.[1]?.trim() ?? "";
+    if (pointedAt === "") {
+      throw new WorkspaceError("io-failed", `工作区的 .git 不是指向外部元数据目录的指针：${gitEntry}`);
+    }
+    const resolvedGitDir = isAbsolute(pointedAt) ? pointedAt : join(manifest.workingDirectory, pointedAt);
+    if (!insideRoot(directory, normalize(resolvedGitDir))) {
+      throw new WorkspaceError(
+        "io-failed",
+        `工作区的 Git 元数据落在运行目录之外：${resolvedGitDir}`,
       );
     }
 

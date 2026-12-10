@@ -328,3 +328,39 @@ describe("RP-G01 real runner failure modes", () => {
     );
   });
 });
+
+/**
+ * The fake runner asserts on argv, which cannot tell a global option from a
+ * config value — both spellings look like strings containing `--git-dir=`.
+ * These cases hand the argv to a real `git` so the distinction is observable.
+ */
+describe("RP-G01 隔离参数交给真实 git 才是对的（审查回归）", () => {
+  it("让真 git 认得出镜像仓库，而不是退回 cwd 的仓库", async () => {
+    const { execFile } = await import("node:child_process");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { promisify } = await import("node:util");
+    const run = promisify(execFile);
+
+    const root = await mkdtemp(join(tmpdir(), "rp-g01-"));
+    try {
+      const repo = join(root, "mirror.git");
+      await run("git", ["init", "--quiet", "--bare", repo]);
+
+      // `-c --git-dir=...` made git read it as a config key and then fall back to
+      // whatever repository `cwd` happened to be in, so this failed or answered
+      // about the wrong repository.
+      const probe = await run("git", [...isolationArgs(repo), "rev-parse", "--git-dir"]);
+      expect(probe.stdout.trim()).toBe(repo);
+
+      // The option must not be swallowed by a preceding `-c`.
+      const args = isolationArgs(repo);
+      const optionIndex = args.indexOf(`--git-dir=${repo}`);
+      expect(optionIndex).toBeGreaterThan(-1);
+      expect(args[optionIndex - 1]).not.toBe("-c");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

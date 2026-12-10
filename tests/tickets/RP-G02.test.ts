@@ -43,6 +43,13 @@ interface FakeGit {
  * cases is not the reply but *whether a clone was attempted at all*: several
  * refusals must happen before any directory is created.
  */
+/** Writes the `gitdir:` pointer a `--separate-git-dir` clone leaves behind. */
+async function writePointer(worktree: string, gitDir: string): Promise<void> {
+  // The fake git does not clone, so the worktree may not exist yet.
+  await (await import("node:fs/promises")).mkdir(worktree, { recursive: true });
+  await writeFile(join(worktree, ".git"), `gitdir: ${gitDir}\n`, "utf8");
+}
+
 function fakeGit(overrides: Record<string, Handler | GitResult> = {}): FakeGit {
   const calls: GitCommand[] = [];
   const clones: GitCommand[] = [];
@@ -342,9 +349,10 @@ describe("RP-G02 workspace preparation", () => {
     const preparer = createWorkspacePreparer(options(git));
     await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
 
-    // `inspect` insists the metadata is a directory: a `.git` *file* would mean
-    // the workspace borrowed some other repository's objects.
-    await (await import("node:fs/promises")).mkdir(join(root, "run-1", "work", ".git"), { recursive: true });
+    // `inspect` insists the metadata lives outside the worktree: `.git` has to be a
+    // `gitdir:` pointer into the run directory, never a directory the container
+    // could rewrite. The fake git does not clone, so the pointer is written here.
+    await writePointer(join(root, "run-1", "work"), join(root, "run-1", "git"));
 
     const inspected = await preparer.inspect("run-1");
     expect(inspected.clean).toBe(true);
@@ -366,7 +374,7 @@ describe("RP-G02 workspace preparation", () => {
     });
     const preparer = createWorkspacePreparer(options(git));
     await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
-    await (await import("node:fs/promises")).mkdir(join(root, "run-1", "work", ".git"), { recursive: true });
+    await writePointer(join(root, "run-1", "work"), join(root, "run-1", "git"));
 
     const inspected = await preparer.inspect("run-1");
     expect(inspected.clean).toBe(false);
@@ -379,21 +387,88 @@ describe("RP-G02 workspace preparation", () => {
     const git = fakeGit();
     const preparer = createWorkspacePreparer(options(git));
     await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
-    await (await import("node:fs/promises")).mkdir(join(root, "run-1", "work", ".git"), { recursive: true });
+    await writePointer(join(root, "run-1", "work"), join(root, "run-1", "git"));
 
     const moved = createWorkspacePreparer(options(fakeGit({ "rev-parse": { stdout: `${OTHER}\n`, stderr: "", exitCode: 0 } })));
     await expectWorkspaceError(moved.inspect("run-1"), "head-mismatch");
   });
 
-  it("rejects a workspace whose .git is a file pointing elsewhere", async () => {
+  it("rejects a workspace whose .git points at the shared mirror", async () => {
+    // 元数据放在工作树外现在是**预期**形态，所以这条检查不再是「必须是目录」，
+    // 而是「必须留在本次运行目录内」。指向共享裸镜像正是每次单独克隆要防的事。
     const git = fakeGit();
     const preparer = createWorkspacePreparer(options(git));
     await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
-    await (await import("node:fs/promises")).mkdir(join(root, "run-1", "work", ".git"), { recursive: true });
-    await rm(join(root, "run-1", "work", ".git"), { recursive: true, force: true });
-    await writeFile(join(root, "run-1", "work", ".git"), "gitdir: /mirrors/repo.git\n");
+    await writePointer(join(root, "run-1", "work"), "/mirrors/repo.git");
 
     await expectWorkspaceError(preparer.inspect("run-1"), "io-failed");
+  });
+
+  it("refuses a workspace whose .git is a directory inside the writable tree", async () => {
+    // 把 .git 变回目录，等价于把 config 和 attributes 交给容器改写。
+    const git = fakeGit();
+    const preparer = createWorkspacePreparer(options(git));
+    await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
+    const work = join(root, "run-1", "work");
+    await rm(join(work, ".git"), { force: true, recursive: true });
+    await (await import("node:fs/promises")).mkdir(join(work, ".git"), { recursive: true });
+
+    await expectWorkspaceError(preparer.inspect("run-1"), "io-failed");
+  });
+
+  it("refuses a pointer that escapes the run directory", async () => {
+    const git = fakeGit();
+    const preparer = createWorkspacePreparer(options(git));
+    await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
+    await writePointer(join(root, "run-1", "work"), join(root, "other-run", "git"));
+
+    await expectWorkspaceError(preparer.inspect("run-1"), "io-failed");
+  });
+
+  it("clones with --separate-git-dir so .git stays out of the container mount", async () => {
+    const git = fakeGit();
+    const preparer = createWorkspacePreparer(options(git));
+    const workspace = await preparer.prepare({ runId: "run-1", baseSha: BASE, repositoryId: REPO.id });
+
+    const clone = git.calls.find((call) => call.args.includes("clone"));
+    const separate = clone?.args.find((arg) => arg.startsWith("--separate-git-dir="));
+    expect(separate).toBeDefined();
+    // 元数据在工作树旁边，且仍在运行目录内。
+    expect(separate!.slice("--separate-git-dir=".length)).toBe(join(root, "run-1", "git"));
+    expect(workspace.workingDirectory).toBe(join(root, "run-1", "work"));
+  });
+
+  it("leaves only a pointer in the tree the container can write", async () => {
+    // 这一条用真 git 走一遍，因为「容器能改什么」取决于磁盘上的实际形态，
+    // 而假 git 永远只说我们想听的话。
+    const { execFile } = await import("node:child_process");
+    const { mkdir: makeDir } = await import("node:fs/promises");
+    const { promisify } = await import("node:util");
+    const run = promisify(execFile);
+
+    const repo = join(root, "real-mirror.git");
+    const worktree = join(root, "real-work");
+    const gitDir = join(root, "real-git");
+    await makeDir(root, { recursive: true });
+    await run("git", ["init", "--quiet", "--bare", repo]);
+    await run("git", [
+      "clone",
+      "--quiet",
+      "--no-hardlinks",
+      "--no-checkout",
+      "--no-tags",
+      `--separate-git-dir=${gitDir}`,
+      repo,
+      worktree,
+    ]);
+
+    // 容器看到的 `/workspace/.git` 只是一个几字节的指针文件。
+    const pointer = await readFile(join(worktree, ".git"), "utf8");
+    expect(pointer.trim()).toBe(`gitdir: ${gitDir}`);
+    expect((await stat(join(worktree, ".git"))).isFile()).toBe(true);
+    // 真正可被改写的 config 在挂载范围之外。
+    expect((await stat(join(gitDir, "config"))).isFile()).toBe(true);
+    expect(await stat(join(worktree, ".git", "config")).catch(() => null)).toBeNull();
   });
 
   it("reports a missing manifest on a resumed run", async () => {

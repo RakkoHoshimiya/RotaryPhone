@@ -282,7 +282,11 @@ export function isolationArgs(mirrorPath: string): string[] {
     "safe.directory=*",
     "-c",
     "protocol.version=2",
-    "-c",
+    // `--git-dir` is a *global option*, not a config entry. Prepending it with
+    // `-c` made Git read `--git-dir=/path` as a config key, reject it as an
+    // invalid key or silently ignore it depending on version, and then fall back
+    // to the repository found at `cwd` — so every mirror read either failed or,
+    // worse, answered from an unrelated host repository.
     `--git-dir=${mirrorPath}`,
     // Guard against a project-committed `.gitmodules` redirecting anything.
     "-c",

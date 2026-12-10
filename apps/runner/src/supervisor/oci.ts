@@ -34,6 +34,7 @@
  *    it must not decide "the job is dead" on the strength of an exit code.
  */
 
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 
@@ -305,16 +306,27 @@ export function assertMountAllowed(
   if (mount.target.split("/").includes("..")) {
     throw new OciError("invalid-spec", "mount target must not contain ..", { target: mount.target });
   }
+  // The mount is handed to Docker as a comma-separated `--mount` string, so a
+  // comma or newline inside either path would let the caller append options —
+  // `target=/task,readonly=false` turns a read-only task mount writable.
+  assertNoMountSeparators(mount.source, "source");
+  assertNoMountSeparators(mount.target, "target");
 
-  const source = resolve(mount.source);
-  for (const forbidden of profile.forbiddenHostPaths) {
-    const blocked = resolve(forbidden);
+  // `resolve` only normalises the string: a symlink inside an allowed root still
+  // passes, and Docker follows it. Everything below compares real paths so an
+  // allowed root cannot be used as a springboard to `/etc` or the Docker socket.
+  const source = realpathOf(mount.source);
+  const roots = profile.allowedMountRoots.map((root) => realpathOf(root));
+  const forbiddenRoots = profile.forbiddenHostPaths.map((path) => realpathOf(path));
+
+  for (const [index, blocked] of forbiddenRoots.entries()) {
     if (source === blocked || source.startsWith(`${blocked}${sep}`)) {
-      const what = /docker\.sock$/.test(blocked) ? "the Docker socket" : forbidden;
+      const declared = profile.forbiddenHostPaths[index] ?? blocked;
+      const what = /docker\.sock$/.test(blocked) ? "the Docker socket" : declared;
       throw new OciError(
         "mount-forbidden",
         `refusing to mount ${source}: ${what} must never be visible inside a job`,
-        { source, forbidden },
+        { source, forbidden: declared },
       );
     }
   }
@@ -324,14 +336,13 @@ export function assertMountAllowed(
     throw new OciError("mount-forbidden", `refusing to mount the Docker socket at ${source}: it is host root`, { source });
   }
 
-  const permitted = profile.allowedMountRoots.some((root) => {
-    const normalised = resolve(root);
+  const permitted = roots.some((normalised) => {
     // With a run id in hand the root is narrowed to that run's own directory:
     // an allowed root is not one shared directory, it is a parent that every
     // job gets a private child of. Without the narrowing, job A could mount
     // job B's workspace and read or rewrite its evidence.
     const scoped =
-      runId === undefined ? normalised : resolve(normalised, assertJobId(runId));
+      runId === undefined ? normalised : realpathOf(resolve(normalised, assertJobId(runId)));
     // The root itself is a parent of per-job directories, never a mount of its
     // own: allowing the parent would make every sibling readable at once.
     return source.startsWith(`${scoped}${sep}`);
@@ -344,6 +355,49 @@ export function assertMountAllowed(
   }
 
   return { source, target: normalize(mount.target) };
+}
+
+/** Rejects the characters that end one `--mount` field and start another. */
+function assertNoMountSeparators(value: string, field: "source" | "target"): void {
+  if (/[,\0\r\n]/.test(value)) {
+    throw new OciError("invalid-spec", `mount ${field} must not contain commas or control characters`, {
+      field,
+      value,
+    });
+  }
+}
+
+/**
+ * Resolves symlinks so a check and the mount see the same bytes.
+ *
+ * `realpathSync` refuses paths that do not exist yet, and a run directory is
+ * created just before its mounts are built — so the *deepest existing ancestor*
+ * is resolved and the not-yet-created tail is re-appended. That closes the
+ * symlink escape (`roots/run-1/evil -> /etc`) without rejecting a legitimate
+ * path whose last components are still to be created.
+ */
+function realpathOf(path: string): string {
+  const absolute = resolve(path);
+  const segments = absolute.split(sep).filter((segment) => segment !== "");
+  // Build up from the root, keeping as much of the original tail as cannot be
+  // resolved yet.
+  const parts: string[] = [];
+  let current: string = sep;
+  for (const [index, segment] of segments.entries()) {
+    const next = current === sep ? `${sep}${segment}` : `${current}${sep}${segment}`;
+    try {
+      current = realpathSync(next);
+      parts.length = 0;
+      parts.push(current);
+    } catch {
+      // Not resolvable from here down: keep the rest verbatim.
+      const rest = segments.slice(index);
+      return parts.length === 0
+        ? absolute
+        : `${parts[parts.length - 1]}${sep}${rest.join(sep)}`;
+    }
+  }
+  return current;
 }
 
 export function assertJobSpec(profile: JobProfile, spec: JobSpec): void {

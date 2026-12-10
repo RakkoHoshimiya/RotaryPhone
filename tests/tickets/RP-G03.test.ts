@@ -516,3 +516,87 @@ describe("RP-G03 inspect and stop", () => {
     await expectOciError(supervisor.stop("job-ghost"), "command-failed");
   });
 });
+
+describe("RP-G03 挂载边界的真实文件系统回归", () => {
+  // 这些用例必须在真实目录上跑：符号链接与逗号注入是磁盘/命令行层面的事实，
+  // 常量路径推演不出来。
+  const withTemp = async (fn: (root: string) => Promise<void>): Promise<void> => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "rp-g03-"));
+    try {
+      await fn(root);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it("refuses a symlink inside an allowed root that points at /etc", async () => {
+    const { mkdir, symlink } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    await withTemp(async (root) => {
+      const runs = join(root, "runs");
+      await mkdir(join(runs, "run-1"), { recursive: true });
+      // 容器内代码可以往自己的工作区里放这个链接。
+      await symlink("/etc", join(runs, "run-1", "evil"));
+
+      const scoped = { ...profile, allowedMountRoots: [runs], forbiddenHostPaths: [] };
+      expect(() =>
+        assertMountAllowed(scoped, { source: join(runs, "run-1", "evil"), target: "/work" }, "run-1"),
+      ).toThrow(/outside the allowed roots/);
+    });
+  });
+
+  it("refuses a symlink that reaches the Docker socket", async () => {
+    const { mkdir, symlink, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    await withTemp(async (root) => {
+      const runs = join(root, "runs");
+      await mkdir(join(runs, "run-1"), { recursive: true });
+      const sock = join(root, "docker.sock");
+      await writeFile(sock, "", "utf8");
+      await symlink(sock, join(runs, "run-1", "sock"));
+
+      const scoped = {
+        ...profile,
+        allowedMountRoots: [runs],
+        forbiddenHostPaths: [sock],
+      };
+      expect(() =>
+        assertMountAllowed(scoped, { source: join(runs, "run-1", "sock"), target: "/sock" }, "run-1"),
+      ).toThrow(/Docker socket|mount-forbidden/);
+    });
+  });
+
+  it("still allows a real path whose last components do not exist yet", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    await withTemp(async (root) => {
+      const runs = join(root, "runs");
+      // 运行目录已建，但 work/ 还没建——这是 prepare 与 buildCreateArgs 之间的真实时序。
+      await mkdir(join(runs, "run-1"), { recursive: true });
+      const scoped = { ...profile, allowedMountRoots: [runs], forbiddenHostPaths: [] };
+      expect(() =>
+        assertMountAllowed(scoped, { source: join(runs, "run-1", "work"), target: "/work" }, "run-1"),
+      ).not.toThrow();
+    });
+  });
+
+  it("refuses a mount target that would inject another --mount option", () => {
+    for (const target of ["/task,readonly=false", "/task,bind-propagation=rshared", "/task\n--privileged"]) {
+      expect(() =>
+        assertMountAllowed(profile, { source: "/var/lib/rotaryphone/runs/run-1/work", target }),
+      ).toThrow(/commas or control characters/);
+    }
+  });
+
+  it("refuses a source with an injected separator", () => {
+    expect(() =>
+      assertMountAllowed(profile, {
+        source: "/var/lib/rotaryphone/runs/run-1/work,target=/etc",
+        target: "/work",
+      }),
+    ).toThrow(/commas or control characters/);
+  });
+});
