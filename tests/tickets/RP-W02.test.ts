@@ -36,6 +36,7 @@ const MIGRATIONS: ReadonlyArray<[string, string]> = [
   ["020-milestones", "020-milestones.sql"],
   ["021-features", "021-features.sql"],
   ["030-work-orders", "030-work-orders.sql"],
+  ["078-command-receipt-scope", "078-command-receipt-scope.sql"],
 ];
 
 const admin = createPool();

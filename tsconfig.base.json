@@ -52,6 +52,9 @@
       "@rotaryphone/contracts/quality/verification-result": [
         "packages/contracts/src/quality/verification-result.ts"
       ],
+      "@rotaryphone/api/db/lock-order": [
+        "apps/api/src/db/lock-order.ts"
+      ],
       "@rotaryphone/api/*": [
         "apps/api/src/*"
       ],

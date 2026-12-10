@@ -36,6 +36,8 @@ const FILES = [
   migration("020-milestones"),
   migration("021-features"),
   migration("022-document-revisions"),
+  // 幂等收据的唯一键在 078 里补上了 project_id。
+  migration("078-command-receipt-scope"),
 ];
 
 let counter = 0;

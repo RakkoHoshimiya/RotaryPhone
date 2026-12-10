@@ -23,6 +23,10 @@ import { ApiError } from "@rotaryphone/api/http/errors";
 const MIGRATION_PATH = fileURLToPath(
   new URL("../../infra/migrations/011-command-receipts.sql", import.meta.url),
 );
+// 唯一键在 078 里补上了 `project_id`；两张都装，才能测到真实的键形状。
+const SCOPE_MIGRATION_PATH = fileURLToPath(
+  new URL("../../infra/migrations/078-command-receipt-scope.sql", import.meta.url),
+);
 
 const admin = createPool();
 
@@ -48,7 +52,11 @@ async function freshSchema(): Promise<{ pool: Pool; schema: string }> {
   await admin.query(`CREATE SCHEMA ${schema}`);
   const pool = createPool({ searchPath: `${schema},public`, max: 6 });
   const sql = await readFile(MIGRATION_PATH, "utf8");
-  const files: MigrationFile[] = [{ id: "011-command-receipts", sql }];
+  const scopeSql = await readFile(SCOPE_MIGRATION_PATH, "utf8");
+  const files: MigrationFile[] = [
+    { id: "011-command-receipts", sql },
+    { id: "078-command-receipt-scope", sql: scopeSql },
+  ];
   await migrate(pool, files);
   return { pool, schema };
 }
@@ -102,7 +110,7 @@ describe("RP-F08 migration shape", () => {
     await pool.end();
   });
 
-  it("makes the key unique per principal, operation, resource and idempotency key", async () => {
+  it("makes the key unique per project, principal, operation, resource and idempotency key", async () => {
     const { pool, schema } = await freshSchema();
     const { rows } = await pool.query<{ indexdef: string }>(
       `SELECT indexdef FROM pg_indexes
@@ -112,8 +120,10 @@ describe("RP-F08 migration shape", () => {
     const unique = rows.find(
       (row) => row.indexdef.includes("UNIQUE") && row.indexdef.includes("principal_id"),
     );
+    // `project_id` 是键的一部分：没有它，同一个人在项目 A 用过的幂等键会在
+    // 项目 B 命中项目 A 的收据。收据里一直存着 project_id，只是没进键。
     expect(unique?.indexdef).toContain(
-      "(principal_id, operation, resource_id, idempotency_key)",
+      "(project_id, principal_id, operation, resource_id, idempotency_key)",
     );
     await pool.end();
   });
@@ -242,6 +252,39 @@ describe("RP-F08 execution and replay", () => {
     expect((error as ApiError).code).toBe("IDEMPOTENCY_MISMATCH");
     expect((error as ApiError).status).toBe(409);
     expect(calls).toBe(1);
+    await pool.end();
+  });
+
+  it("does not replay one project's receipt into another project", async () => {
+    // 唯一键里的 `principal_id` 相同、`operation` 相同、`resource_id` 都是空串
+    // （创建类命令没有资源 id）、幂等键相同 —— 于是一个人在项目 A 用过的
+    // commandKey，在项目 B 会直接命中 A 的收据：请求哈希一致时静默返回 A 的
+    // 对象，不一致时抛 409。两种都是错的，而 receipt 里本来就存了 project_id。
+    const { pool } = await freshSchema();
+    const projectB = "22222222-2222-4222-8222-222222222222";
+    let calls = 0;
+    const create = (projectId: string) =>
+      inTransaction(pool, (tx) =>
+        withReceipt(
+          tx,
+          scope({ projectId, operation: "document.create", resourceId: "" }),
+          "init-overview",
+          hashRequest({ title: "overview", body: "# 概览" }),
+          async () => {
+            calls += 1;
+            return { documentId: `doc-${projectId}`, projectId };
+          },
+        ),
+      );
+
+    const first = await create(PROJECT);
+    const second = await create(projectB);
+
+    expect(first.replayed).toBe(false);
+    expect(second.replayed).toBe(false);
+    expect(calls).toBe(2);
+    expect(second.value.projectId).toBe(projectB);
+    expect(await receiptCount(pool)).toBe(2);
     await pool.end();
   });
 

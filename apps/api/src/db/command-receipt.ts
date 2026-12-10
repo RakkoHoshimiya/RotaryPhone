@@ -160,12 +160,21 @@ export async function findReceipt(
   key: string,
 ): Promise<StoredReceipt | null> {
   const scoped = normalizeScope(scope);
+  // `project_id` 在键里，所以也在查询里。少了它，同一个人在两个项目里用同一个
+  // 幂等键会互相命中对方的收据。
   const result = await tx.query<ReceiptRow>(
     `SELECT id, project_id, principal_id, operation, resource_id, idempotency_key,
             request_hash, status, result_json, created_at, completed_at
        FROM command_receipts
-      WHERE principal_id = $1 AND operation = $2 AND resource_id = $3 AND idempotency_key = $4`,
-    [scoped.principalId, scoped.operation, scoped.resourceId, assertIdempotencyKey(key)],
+      WHERE project_id = $1 AND principal_id = $2 AND operation = $3
+        AND resource_id = $4 AND idempotency_key = $5`,
+    [
+      scoped.projectId,
+      scoped.principalId,
+      scoped.operation,
+      scoped.resourceId,
+      assertIdempotencyKey(key),
+    ],
   );
   const row = result.rows[0];
   return row === undefined ? null : toStored(row);
@@ -199,7 +208,7 @@ export async function withReceipt<T>(
        (id, project_id, principal_id, operation, resource_id, idempotency_key,
         request_hash, status)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
-     ON CONFLICT (principal_id, operation, resource_id, idempotency_key) DO NOTHING
+     ON CONFLICT (project_id, principal_id, operation, resource_id, idempotency_key) DO NOTHING
      RETURNING id`,
     [
       randomUUID(),

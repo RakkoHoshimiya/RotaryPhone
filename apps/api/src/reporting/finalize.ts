@@ -927,9 +927,20 @@ export async function finalizeRun(
   if (run === null) throw apiError.notFound("运行不存在");
 
   return withTransaction(deps.pool, async (client) => {
+    // 全局锁序：项目 → 工单 → 运行。工单排在运行前面，因为 `stop-confirmation`
+    // 与 `reconcile` 都是先锁工单再锁运行；这里反过来会让两个事务互相等对方。
+    // 实测过：finalize 持 run 等 order、stop 持 order 等 run，PostgreSQL 直接报
+    // `40P01 deadlock_detected`。
+    // `run.work_order_id` 来自事务外的那次读，只用来决定锁谁；锁到之后仍然用
+    // `lockedRun` 刷新一次，避免中途被改。
     await lockProject(client, run.project_id);
+    const order = await lockOrder(client, run.project_id, run.work_order_id);
     const lockedRun = await lockRun(client, id);
-    const order = await lockOrder(client, lockedRun.project_id, lockedRun.work_order_id);
+    if (lockedRun.work_order_id !== run.work_order_id) {
+      // 事务开始前读到的工单和锁到的运行对不上：数据在中间被改了。重来一次比
+      // 在错误的工单上继续加锁安全。
+      throw apiError.conflict("运行的工单在事务期间发生了变化，请重试");
+    }
 
     // 租约的身份校验：只比 fence 与 worker，不要求租约还活着——
     // 结单本来就是在退出证明之后提交的，那时租约早就释放了。

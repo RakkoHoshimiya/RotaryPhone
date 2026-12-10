@@ -36,6 +36,7 @@
 
 import type { Pool, PoolClient } from "pg";
 import { ApiError, apiError } from "../http/errors.ts";
+import { lockRunByOrder } from "../db/lock-order.ts";
 import type { Principal } from "../auth/principal.ts";
 import { withTransaction } from "../db/pool.ts";
 import { appendProjectEvent } from "../events/project-log.ts";
@@ -468,9 +469,15 @@ async function lockRun(client: PoolClient, runId: string): Promise<RunRow | null
   return result.rows[0] ?? null;
 }
 
-async function lockWorkOrder(client: PoolClient, projectId: string, workOrderId: string): Promise<string | null> {
+async function readWorkOrderState(
+  client: PoolClient,
+  projectId: string,
+  workOrderId: string,
+): Promise<string | null> {
+  // 不加 FOR UPDATE：这一行已经被 `lockRunByOrder` 在同一个事务里锁住了。
+  // 再加一次是重复加锁，不是更强的保证。
   const result = await client.query<{ state: string }>(
-    "SELECT state FROM work_orders WHERE project_id = $1 AND id = $2 FOR UPDATE",
+    "SELECT state FROM work_orders WHERE project_id = $1 AND id = $2",
     [projectId, workOrderId],
   );
   return result.rows[0]?.state ?? null;
@@ -560,9 +567,11 @@ export async function confirmStart(
   const evidenceKind = classified.evidence;
 
   return withTransaction(deps.pool, async (client) => {
-    const run = await lockRun(client, id);
+    // 锁序：工单 → 运行（`lockRunByOrder` 保证）。随后再单独读工单状态是不必要
+    // 的第二次加锁，因为工单行已经在手里了。
+    const run = await lockRunByOrder(client, id);
     if (run === null) throw apiError.notFound("这条运行不存在或无权访问");
-    const workOrderState = await lockWorkOrder(client, run.project_id, run.work_order_id);
+    const workOrderState = await readWorkOrderState(client, run.project_id, run.work_order_id);
 
     if (run.state === "finished" || run.state === "lost" || run.state === "canceled") {
       await recordRejection(client, run, "run-terminal", `run 已处于 ${run.state}，回执不再有效`);

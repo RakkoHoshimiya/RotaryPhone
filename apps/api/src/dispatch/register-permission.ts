@@ -44,6 +44,7 @@
 import type { Pool, PoolClient } from "pg";
 
 import { ApiError, apiError } from "../http/errors.ts";
+import { lockRunByOrder } from "../db/lock-order.ts";
 import type { Principal } from "../auth/principal.ts";
 import { withTransaction } from "../db/pool.ts";
 import { appendProjectEvent } from "../events/project-log.ts";
@@ -562,7 +563,7 @@ export async function registerPermissionRequest(
   const expiredOnArrival = expiresAt.getTime() <= now.getTime();
 
   return withTransaction(deps.pool, async (client) => {
-    const run = await lockRun(client, id);
+    const run = await lockRunByOrder(client, id);
     if (run === null) throw apiError.notFound("这条运行不存在或无权访问");
 
     if (run.state === "finished" || run.state === "lost" || run.state === "canceled") {

@@ -32,6 +32,7 @@ export default defineConfig({
         find: "@rotaryphone/api/db/command-receipt",
         replacement: r("./apps/api/src/db/command-receipt.ts"),
       },
+      { find: "@rotaryphone/api/db/lock-order", replacement: r("./apps/api/src/db/lock-order.ts") },
       { find: "@rotaryphone/api/auth/principal", replacement: r("./apps/api/src/auth/principal.ts") },
       {
         find: "@rotaryphone/api/auth/project-guard",
@@ -455,10 +456,13 @@ export default defineConfig({
     // API and domain suites keep the faster environment.
     environment: "node",
     passWithNoTests: false,
-    // 整套跑时 90 个文件共用同一个 PostgreSQL，单个用例的建立 schema +
-    // 迁移要 1–2 秒，并行时会被挤到 5 秒默认超时之外。这是资源争用不是死循环，
-    // 所以给足余量；真的卡住的用例仍然会超时失败。
-    testTimeout: 20_000,
-    hookTimeout: 30_000,
+    // 整套跑时 150+ 个文件共用同一个 PostgreSQL，每个文件开头都要 CREATE SCHEMA
+    // 再跑一遍迁移，并行时这几步会互相排在 pg_catalog 的锁后面。这是资源争用
+    // 不是死循环：单独跑这些文件时全部通过，一起跑时偶尔会超出 20 秒。
+    //
+    // 从 20 秒提到 45 秒，是让「建 schema + 迁移」在最拥挤的时刻也有余量。
+    // 真的卡住的用例仍然会超时失败 —— 这个数字只吸收排队时间，不吸收死锁。
+    testTimeout: 45_000,
+    hookTimeout: 60_000,
   },
 });

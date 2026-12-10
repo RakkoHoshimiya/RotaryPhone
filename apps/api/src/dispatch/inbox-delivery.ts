@@ -42,6 +42,7 @@
 import type { Pool, PoolClient } from "pg";
 
 import { ApiError, apiError } from "../http/errors.ts";
+import { lockRunByOrder } from "../db/lock-order.ts";
 import type { Principal } from "../auth/principal.ts";
 import { withTransaction } from "../db/pool.ts";
 import { appendProjectEvent } from "../events/project-log.ts";
@@ -571,7 +572,7 @@ export async function pullInbox(
   if (Number.isNaN(now.getTime())) throw apiError.internal("now 不是有效的时间点");
 
   return withTransaction(deps.pool, async (client) => {
-    const run = await lockRun(client, id);
+    const run = await lockRunByOrder(client, id);
     if (run === null) throw apiError.notFound("这条运行不存在或无权访问");
 
     // 取件属于「正在跑」这件事的一部分：scope=progress 已经覆盖 running/stopping。
@@ -700,7 +701,7 @@ export async function recordReceipt(
   if (Number.isNaN(now.getTime())) throw apiError.internal("now 不是有效的时间点");
 
   return withTransaction(deps.pool, async (client) => {
-    const run = await lockRun(client, id);
+    const run = await lockRunByOrder(client, id);
     if (run === null) throw apiError.notFound("这条运行不存在或无权访问");
 
     const order = await lockOrder(client, run.project_id, run.work_order_id);

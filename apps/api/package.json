@@ -12,6 +12,7 @@
     "./auth/principal": "./src/auth/principal.ts",
     "./auth/identity-plugin": "./src/auth/identity-plugin.ts",
     "./projects/create": "./src/projects/create.ts",
+    "./db/lock-order": "./src/db/lock-order.ts",
     "./db/command-receipt": "./src/db/command-receipt.ts",
     "./auth/project-guard": "./src/auth/project-guard.ts",
     "./events/project-log": "./src/events/project-log.ts",
