@@ -124,6 +124,7 @@ export const REVIEW_BLOCKERS = [
   "signature-missing", // 没有签署端口，或端口说没有签署
   "signature-candidate-mismatch", // 签署针对的是另一个候选
   "signature-revoked", // 签署被撤销
+  "signature-rejected", // 签的是「退回」，不是「通过」
 ] as const;
 export type ReviewBlockerCode = (typeof REVIEW_BLOCKERS)[number];
 
@@ -202,6 +203,14 @@ export interface SignatureFact {
   revoked: boolean;
   signedBy: string;
   signedAt: string;
+  /**
+   * 这一签是「通过」「有条件通过」还是「退回」。
+   *
+   * 验收门要的答案是「有人为这个交付签了字并认可它」，而 `reject` 恰恰是
+   * 相反的一句话。此前的 `SignatureFact` 不带这个字段，于是退回签署和通过
+   * 签署在门里长得一模一样 —— 签一次退回，反而把验收单送进了 `done`。
+   */
+  decision: "pass" | "conditional" | "reject";
 }
 
 export interface SignatureLookup {
@@ -560,6 +569,18 @@ export function judgeGate(input: GateInput): GateVerdict {
       if (signature.revoked) {
         blockers.push(
           blocker("signature-revoked", `签署已被 ${signature.signedBy} 撤销`),
+        );
+        break;
+      }
+      if (signature.decision === "reject") {
+        // A reject is the opposite of a pass: it is the signer saying "this
+        // candidate must not ship yet". Counting it as a signature would let one
+        // return slip the order straight into done.
+        blockers.push(
+          blocker(
+            "signature-rejected",
+            `${signature.signedBy} 对这个候选签的是退回，不是通过；验收单需要一条通过或附条件的签署`,
+          ),
         );
         break;
       }

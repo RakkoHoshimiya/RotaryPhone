@@ -353,6 +353,29 @@ async function putDelivery(world: World, candidate: string): Promise<void> {
   });
 }
 
+/** Inserts a ready human attachment, the way the upload path would. */
+async function insertManualArtifact(world: World, filename = "验收截图.txt"): Promise<string> {
+  const id = (await world.pool.query<{ id: string }>("SELECT gen_random_uuid() AS id")).rows[0]!.id;
+  await world.pool.query(
+    `INSERT INTO artifacts (
+       id, project_id, run_id, work_order_id, actor_id, uploaded_by, source, kind,
+       filename, byte_size, sha256, content_type, storage_key, state, ready_at
+     ) VALUES ($1, $2, NULL, $3::uuid, $4, $4, 'human', 'attachment',
+       $5, 1024, $6, 'text/plain', $7, 'ready', $8)`,
+    [
+      id,
+      world.projectId,
+      world.orderId,
+      alice.id,
+      filename,
+      "4".repeat(64),
+      `${world.projectId}/${id}`,
+      "2026-11-30T05:00:00.000Z",
+    ],
+  );
+  return id;
+}
+
 interface ValidationOptions {
   runId: string;
   orderId: string;
@@ -746,6 +769,43 @@ describe("RP-V07 signing", () => {
     expect(changes.join("；")).toContain("验证记录");
   });
 
+  it("signs a candidate whose evidence includes a manual attachment", async () => {
+    // 草稿过去没有把 manualEvidence 写进 `structured.acceptanceDraft`，于是签署
+    // 时读到的是空数组、和库里实时的 ready 人工附件永远对不上，一律 409。
+    // 结果是：只要功能带一件人工附件，验收就签不出来。
+    const { world } = await readyWorld();
+    await insertManualArtifact(world);
+    const draft = await makeDraft(world, SHA_A);
+    expect(draft.manualEvidence.map((m) => m.filename)).toEqual(["验收截图.txt"]);
+
+    const result = await signAcceptance(signDeps(world), alice, world.projectId, world.featureId, {
+      revision: draft.document.rev,
+      candidateSha: SHA_A,
+      evidenceHash: draft.evidenceHash,
+      decision: "pass",
+    });
+    expect(result.delivered).toBe(true);
+  });
+
+  it("still refuses when a manual attachment arrives after the draft", async () => {
+    // 反过来这一条必须继续成立：草稿之后又多了附件，说明签署人没看过全部证据。
+    const { world } = await readyWorld();
+    const draft = await makeDraft(world, SHA_A);
+    await insertManualArtifact(world, "后来补的截图.txt");
+
+    const thrown = await error(
+      signAcceptance(signDeps(world), alice, world.projectId, world.featureId, {
+        revision: draft.document.rev,
+        candidateSha: SHA_A,
+        evidenceHash: draft.evidenceHash,
+        decision: "pass",
+      }),
+    );
+    expect(thrown.code).toBe("CONFLICT");
+    expect(refusalOf(thrown)).toBe("evidence-changed");
+    expect(((thrown.details as { changes?: string[] }).changes ?? []).join("；")).toContain("人工证据");
+  });
+
   it("refuses a candidate that is no longer the feature's delivery", async () => {
     const { world } = await readyWorld();
     const draft = await makeDraft(world, SHA_A);
@@ -891,6 +951,75 @@ describe("RP-V07 decisions", () => {
         candidateSha: SHA_A,
         evidenceHash: draft.evidenceHash,
         decision: "conditional",
+      }),
+    );
+    expect(thrown.code).toBe("VALIDATION_FAILED");
+    expect(refusalOf(thrown)).toBe("deviation-required");
+  });
+
+  it("refuses a conditional pass while a required criterion has no evidence", async () => {
+    // 这是质量门最不该漏的那种漏法：一条必选标准都没验证过，只要对任意一条
+    // **可选**标准写个偏差，conditional 就成立，而 conditional 在 isDelivered
+    // 里等同于通过。看起来是「有条件地放行」，实际是「根本没测」。
+    const world = await setup("alpha", {
+      criteria: [
+        { id: "AC-001-01", text: "导出为 Markdown" },
+        { id: "AC-001-02", text: "深色主题截图", required: false },
+      ],
+    });
+    const runId = await makeRun(world, world.orderId);
+    await insertValidation(world, {
+      runId,
+      orderId: world.orderId,
+      candidateSha: SHA_A,
+      // 必选标准 AC-001-01 一条断言都没有。
+      assertions: [],
+    });
+    await insertClosure(world, { runId, orderId: world.orderId, candidateSha: SHA_A });
+    await putDelivery(world, SHA_A);
+    const draft = await makeDraft(world, SHA_A);
+
+    const thrown = await error(
+      signAcceptance(signDeps(world), alice, world.projectId, world.featureId, {
+        revision: draft.document.rev,
+        candidateSha: SHA_A,
+        evidenceHash: draft.evidenceHash,
+        decision: "conditional",
+        deviations: [{ stableId: "AC-001-02", reason: "深色主题尚无截图" }],
+      }),
+    );
+    expect(thrown.code).toBe("VALIDATION_FAILED");
+    expect(refusalOf(thrown)).toBe("criteria-not-clean");
+  });
+
+  it("refuses a conditional pass that leaves an unverified criterion without a deviation", async () => {
+    // 只覆盖一部分缺证据标准，其余被「至少有一条偏差」这条最低要求顺带放过。
+    const world = await setup("alpha", {
+      criteria: [
+        { id: "AC-001-01", text: "导出为 Markdown" },
+        { id: "AC-001-02", text: "深色主题截图", required: false },
+        { id: "AC-001-03", text: "键盘快捷键", required: false },
+      ],
+    });
+    const runId = await makeRun(world, world.orderId);
+    await insertValidation(world, {
+      runId,
+      orderId: world.orderId,
+      candidateSha: SHA_A,
+      assertions: [{ id: "AC-001-01", outcome: "passed" }],
+    });
+    await insertClosure(world, { runId, orderId: world.orderId, candidateSha: SHA_A });
+    await putDelivery(world, SHA_A);
+    const draft = await makeDraft(world, SHA_A);
+
+    const thrown = await error(
+      signAcceptance(signDeps(world), alice, world.projectId, world.featureId, {
+        revision: draft.document.rev,
+        candidateSha: SHA_A,
+        evidenceHash: draft.evidenceHash,
+        decision: "conditional",
+        // AC-001-03 也没证据，但没写偏差。
+        deviations: [{ stableId: "AC-001-02", reason: "深色主题尚无截图" }],
       }),
     );
     expect(thrown.code).toBe("VALIDATION_FAILED");

@@ -880,6 +880,20 @@ export async function draftAcceptance(
       evidenceHash,
       summary,
       verification: evidence.verification,
+      // 签署时会拿这一份和数据库里实时的 ready 人工附件比对，判断「证据在签
+      // 之前有没有变」。这里曾经漏掉这个字段，于是草稿侧永远是空数组，只要有
+      // 一件人工附件，签署就必然报 `409 evidence-changed` —— 验收主链路直接
+      // 不可用。
+      manualEvidence: evidence.manualEvidence.map((item) => ({
+        artifactId: item.artifactId,
+        workOrderId: item.workOrderId,
+        kind: item.kind,
+        filename: item.filename,
+        sha256: item.sha256,
+        byteSize: item.byteSize,
+        uploadedBy: item.uploadedBy,
+        readyAt: item.readyAt,
+      })),
       results: evidence.criteria.map((criterion) => ({
         stableId: criterion.stableId,
         outcome: criterion.outcome,

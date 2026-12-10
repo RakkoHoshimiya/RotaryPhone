@@ -1100,6 +1100,8 @@ describe("the acceptance gate wants a signature on the same candidate", () => {
     revoked: false,
     signedBy: alice.id,
     signedAt: at(170).toISOString(),
+    // 验收门现在按 decision 判定：退回的签署不能当作通过。
+    decision: "pass",
   };
 
   it("refuses without a signature", () => {
@@ -1122,6 +1124,30 @@ describe("the acceptance gate wants a signature on the same candidate", () => {
       }),
     );
     expect(verdict.blockers.map((item) => item.code)).toContain("signature-revoked");
+  });
+
+  it("refuses a signature whose decision was reject", () => {
+    // 退回签署和通过签署此前在门里长得一模一样：`SignatureFact` 不带 decision，
+    // 于是签一次退回，反而把验收单送进了 done。
+    const verdict = judgeGate(
+      gateInput({
+        workOrder: { ...gateInput().workOrder, type: "acceptance" },
+        reviewedCandidate: SHA_CANDIDATE,
+        signature: { ...signature, decision: "reject" },
+      }),
+    );
+    expect(verdict.blockers.map((item) => item.code)).toContain("signature-rejected");
+  });
+
+  it("accepts a conditional signature", () => {
+    const verdict = judgeGate(
+      gateInput({
+        workOrder: { ...gateInput().workOrder, type: "acceptance" },
+        reviewedCandidate: SHA_CANDIDATE,
+        signature: { ...signature, decision: "conditional" },
+      }),
+    );
+    expect(verdict.blockers.map((item) => item.code)).not.toContain("signature-rejected");
   });
 
   it("refuses a signature on another commit", () => {
@@ -1539,6 +1565,8 @@ describe("an acceptance round needs a signature from RP-V07", () => {
             revoked: false,
             signedBy: alice.id,
             signedAt: at(170).toISOString(),
+            // 验收门现在按 decision 判定：退回的签署不能当作通过。
+            decision: "pass",
           },
           calls,
         ),
@@ -1570,6 +1598,8 @@ describe("an acceptance round needs a signature from RP-V07", () => {
             revoked: true,
             signedBy: alice.id,
             signedAt: at(170).toISOString(),
+            // 验收门现在按 decision 判定：退回的签署不能当作通过。
+            decision: "pass",
           }),
         },
       ),

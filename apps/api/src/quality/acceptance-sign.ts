@@ -1044,6 +1044,9 @@ export function createSignatureLookup(deps: { pool: Pool }): SignatureLookup {
         // 挑错了等于给一份没有候选的验收背书。
         return null;
       }
+      // 先把最近的一签读出来，再决定它对验收门意味着什么。不能直接在 SQL 里
+      // 过滤掉退回：那样「签过、但签的是退回」会退化成一个查不到的 null，
+      // 审核人只会看到「没有签署」，看不出其实是有人明确说了不许交付。
       const found = await deps.pool.query<SignatureRow>(
         `SELECT ${SIGNATURE_COLUMNS} FROM ${SIGNATURE_FROM}
           WHERE s.project_id = $1 AND s.candidate_sha = $2
@@ -1061,6 +1064,7 @@ export function createSignatureLookup(deps: { pool: Pool }): SignatureLookup {
         revoked: signature.revoked,
         signedBy: signature.signedBy,
         signedAt: signature.signedAt,
+        decision: signature.decision,
       };
     },
   };
@@ -1190,9 +1194,11 @@ async function readLiveSignature(
   candidateSha: string,
 ): Promise<AcceptanceSignature | null> {
   const found = await client.query<SignatureRow>(
+    // 只有「通过」或「有条件通过」才算这个候选已经被签过。把退回也算进来，
+    // 会让一次退回把这个候选锁死：既不能直接通过，也不能再补签。
     `SELECT ${SIGNATURE_COLUMNS} FROM ${SIGNATURE_FROM}
       WHERE s.project_id = $1 AND s.feature_id = $2::uuid AND s.candidate_sha = $3
-        AND r.id IS NULL
+        AND r.id IS NULL AND s.decision IN ('pass', 'conditional')
       ORDER BY s.signed_at DESC, s.id DESC
       LIMIT 1`,
     [projectId, featureId, candidateSha],
@@ -1263,6 +1269,8 @@ function judgeDecision(
       { refusal: "criteria-not-clean" satisfies SignRefusal, failed: summary.failed },
     );
   }
+  // 逐条判定先跑：对「给必选标准记偏差」这种具体输入，`deviation-not-allowed`
+  // 比统计口径的报错更能说明问题在哪一条上。
   for (const claim of deviations) {
     const judged = judgeDeviation(claim, criteria);
     if (!judged.ok) {
@@ -1273,6 +1281,36 @@ function judgeDecision(
       });
     }
     blockers.push(`偏差：${claim.stableId} — ${clamp(claim.reason.trim(), 200)}`);
+  }
+  // 上面那段注释写的是「必选标准缺证据只能退回」，但此前只检查了 `failed`：
+  // 一条必选标准都没验证过，只要对任意一条**可选**标准写个偏差就能签出
+  // conditional，而 conditional 在 `isDelivered` 里等同于通过。这正是质量门
+  // 最不该漏的那种漏法 —— 它看起来像「有条件地放行」，实际是「根本没测」。
+  if (summary.requiredUnverified > 0) {
+    throw new ApiError(
+      "VALIDATION_FAILED",
+      `有 ${summary.requiredUnverified} 条必选标准缺证据；必选标准不能用偏差放行，只能退回并补齐证据。`,
+      {
+        refusal: "criteria-not-clean" satisfies SignRefusal,
+        requiredUnverified: summary.requiredUnverified,
+      },
+    );
+  }
+  // 每条缺证据的标准都要有自己的偏差。只覆盖了一部分，说明其余部分是被
+  // 「至少有一条偏差」这条最低要求顺带放过去的。
+  const scoped = new Set(deviations.map((claim) => normaliseCriterionKey(claim.stableId)));
+  const uncovered = criteria
+    .filter(
+      (criterion) =>
+        criterion.outcome !== "verified" && !scoped.has(normaliseCriterionKey(criterion.stableId)),
+    )
+    .map((criterion) => criterion.stableId);
+  if (uncovered.length > 0) {
+    throw new ApiError(
+      "VALIDATION_FAILED",
+      `还有 ${uncovered.length} 条缺证据的标准没有写偏差：${uncovered.join("、")}`,
+      { refusal: "deviation-required" satisfies SignRefusal, uncovered },
+    );
   }
   return blockers;
 }

@@ -1254,6 +1254,8 @@ test("FEAT-042 从需求评审走到交付签署：未验证候选签不出通�
     revoked: false,
     signedBy: alice.id,
     signedAt: iso(500),
+    // 验收门现在按 decision 判定：退回的签署不能当作通过。
+    decision: "pass",
   };
   const acceptanceRun = await runOrder(world, world.acceptance, "delivery", "worker-3");
   const acceptanceClosure = await close(acceptanceRun, { summary: "交付验收：候选与签署一致" });
