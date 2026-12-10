@@ -276,15 +276,34 @@ function assertFilename(raw: unknown): string {
       field: "filename",
     });
   }
+  // `ingest.ts` already refused control characters here; this copy did not, and
+  // the name ends up in a `Content-Disposition` header on download.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(name)) {
+    throw apiError.validation("filename 不能包含控制字符", { field: "filename" });
+  }
   return name;
 }
+
+/** A media type, matching `ingest.ts` — this used to accept anything at all. */
+const MIME_TYPE_PATTERN =
+  /^[\w.+-]+\/[\w.+-]+(;[ \t]*[\w.+-]+=(\"[^\"\r\n\u0000-\u001f\u2028\u2029]*\"|[\w.+-]+))*[ \t]*$/;
 
 function assertContentType(raw: unknown): string {
   if (raw === undefined || raw === null) return "application/octet-stream";
   if (typeof raw !== "string" || raw.trim() === "") {
     throw apiError.validation("contentType 必须是非空字符串", { field: "contentType" });
   }
-  return raw.trim().slice(0, 200);
+  const trimmed = raw.trim();
+  if (trimmed.length > 200) {
+    throw apiError.validation("contentType 不能超过 200 个字符", { field: "contentType" });
+  }
+  // 这个值会原样写进下载响应头。含回车换行的值会让 node 抛
+  // `ERR_INVALID_CHAR`，把每一次下载都变成 500，严格说还可能注入响应头。
+  if (!MIME_TYPE_PATTERN.test(trimmed)) {
+    throw apiError.validation("contentType 不是合法的 MIME 类型", { field: "contentType" });
+  }
+  return trimmed;
 }
 
 function assertNote(raw: unknown): string | null {

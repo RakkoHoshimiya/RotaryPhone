@@ -255,11 +255,23 @@ async function seed(): Promise<Seeded> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline(
+    {
+      pool,
+      // `registerBaseline` 要求该服务在本项目里有授权：基线头正是派工要用的提交。
+      services: [
+        { serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true },
+      ],
+    },
+    coordinator,
+    project.id,
+    repository.id,
+    {
     ref: "main",
     sha: SHA_HEAD,
-    observedAt: new Date("2026-11-30T09:00:00.000Z"),
-  });
+      observedAt: new Date("2026-11-30T09:00:00.000Z"),
+    },
+  );
 
   const before = await readOrderRow(pool, design.id);
   await selectHarness({ pool, admins: ADMINS }, alice, project.id, design.id, {

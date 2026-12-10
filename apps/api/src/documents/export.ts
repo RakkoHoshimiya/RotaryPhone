@@ -48,6 +48,7 @@ import { requireProjectRole, type ProjectGuardDeps } from "../auth/project-guard
 import type { Principal } from "../auth/principal.ts";
 import {
   DOCUMENT_READ_PERMISSION,
+  DOCUMENT_WRITE_PERMISSION,
   getRevision,
   hashDocument,
   type DocumentDeps,
@@ -319,17 +320,22 @@ export async function exportHistory(
   projectId: string,
   documentId: string,
 ): Promise<HistoryExport> {
-  await requireProjectRole(deps, principal, projectId, DOCUMENT_READ_PERMISSION);
+  const access = await requireProjectRole(deps, principal, projectId, DOCUMENT_READ_PERMISSION);
 
+  // A reader without write access must not see drafts — the same rule
+  // `readRevision` enforces. Exporting "every revision" handed a viewer the
+  // unapproved text that the document view deliberately hides.
+  const canWrite = access.permissions.includes(DOCUMENT_WRITE_PERMISSION);
   const { rows } = await deps.pool.query<{
     rev: number;
     sha256: string;
     review_status: string;
     author: string;
     body: string;
+    structured: Record<string, unknown> | null;
     created_at: Date;
   }>(
-    `SELECT rev, sha256, review_status, author, body, created_at
+    `SELECT rev, sha256, review_status, author, body, structured, created_at
        FROM document_revisions
       WHERE project_id = $1 AND document_id = $2::uuid
       ORDER BY rev ASC`,
@@ -337,10 +343,31 @@ export async function exportHistory(
   );
   if (rows.length === 0) throw apiError.notFound("文档不存在或无权访问");
 
+  let visible = rows;
+  if (!canWrite) {
+    // A reader without write access keeps the history of a document that is not
+    // approved yet — that is still the project's own draft, and hiding the whole
+    // document would mean a viewer cannot read what the project is working on.
+    // What stays hidden are the drafts of an *approved* document: revisions after
+    // the approved one are work-in-progress that the document view deliberately
+    // does not show.
+    const approved = await deps.pool.query<{ approved_rev: number | null }>(
+      "SELECT approved_rev FROM documents WHERE project_id = $1 AND id = $2::uuid",
+      [projectId, documentId],
+    );
+    const approvedRev = approved.rows[0]?.approved_rev ?? null;
+    if (approvedRev !== null) {
+      visible = rows.filter((row) => row.rev <= approvedRev);
+    }
+  }
+
   const title = await readDocumentTitle(deps.pool, projectId, documentId);
   const parts: string[] = [];
-  for (const row of rows) {
-    const recomputed = hashDocument(row.body ?? "", {});
+  for (const row of visible) {
+    // `document_revisions.sha256` covers the body *and* the structured payload.
+    // Hashing the body alone marked every revision that carried `criteria` or an
+    // implementation card as tampered with.
+    const recomputed = hashDocument(row.body ?? "", row.structured ?? {});
     // The history export is generated text, but it still must not present a
     // corrupt revision as if it were intact.
     const marker = recomputed === row.sha256 ? "" : "（正文与记录哈希不一致，勿引用）";
@@ -362,7 +389,7 @@ export async function exportHistory(
     filename: `${sanitiseFilenameStem(title)}-history.md`,
     bytes,
     contentType: EXPORT_CONTENT_TYPE,
-    revisions: rows.map((row) => ({
+    revisions: visible.map((row) => ({
       rev: row.rev,
       sha256: row.sha256,
       reviewStatus: row.review_status,

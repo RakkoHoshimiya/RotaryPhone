@@ -893,6 +893,10 @@ export async function recordValidation(
 
   const peek = await readRunRow(deps.pool, id);
   if (peek === null) throw apiError.notFound("这条运行不存在或无权访问");
+  // Being *a* runner is not being *this project's* runner. Without the
+  // project-scoped grant, any service account could file a "passed" validation
+  // against any project's run — and the review gate reads exactly these rows.
+  await requireProjectRole(deps, principal, peek.project_id, "workOrder.read");
 
   return withTransaction(deps.pool, async (client) => {
     await lockProject(client, peek.project_id);

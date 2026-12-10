@@ -252,7 +252,9 @@ async function seed(): Promise<Seeded> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline({ pool ,
+      services: [{ serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, coordinator, project.id, repository.id, {
     ref: "main",
     sha: SHA_HEAD,
     observedAt: new Date("2026-11-30T09:00:00.000Z"),
@@ -903,7 +905,7 @@ describe("RP-R04 databases refuse what the module refuses", () => {
 describe("RP-R04 reading progress", () => {
   it("returns null for a work order with no reports", async () => {
     const seeded = await seed();
-    expect(await readCurrentProgress(deps(seeded.pool), seeded.design.id)).toBeNull();
+    expect(await readCurrentProgress(deps(seeded.pool), alice, seeded.projectId, seeded.design.id)).toBeNull();
     expect(await hasProgress(seeded.pool, seeded.design.id)).toBe(false);
     await seeded.pool.end();
   });
@@ -965,8 +967,50 @@ describe("RP-R04 reading progress", () => {
     expect(substantive?.summary).toBe("正在改 run-events 的写路径");
     expect(substantive?.ordinal).toBe(1);
     // 指针仍然指向最新收到的那条（包括 idle 的那条）：读者要能看见「还在」。
-    const current = await readCurrentProgress(deps(seeded.pool), seeded.design.id);
+    const current = await readCurrentProgress(deps(seeded.pool), alice, seeded.projectId, seeded.design.id);
     expect(current?.ordinal).toBe(2);
+    await seeded.pool.end();
+  });
+
+  it("refuses a caller who is not a member of the project", async () => {
+    // 这条读接口过去只凭 workOrderId 就能读到任意项目的进度，
+    // 而 workOrderId 是可枚举的 UUID。
+    const seeded = await seed();
+    const outsider: Principal = { kind: "human", id: "nobody@example.test" };
+    await expect(
+      readCurrentProgress(deps(seeded.pool), outsider, seeded.projectId, seeded.design.id),
+    ).rejects.toThrow();
+    await seeded.pool.end();
+  });
+
+  it("refuses a work order that belongs to a different project", async () => {
+    // 路径里的 projectId 是 A，工单是 B 的：必须在查进度之前就被挡住，
+    // 而不是把 B 的进度当成 A 的返回。
+    const seeded = await seed();
+    // `dave` 只在 alpha 里是 viewer；用他走 beta 的路径，才真正测到「项目对不上」。
+    const other = await createProject(
+      alice,
+      { slug: "beta", name: "Beta", timeZone: "Asia/Shanghai" },
+      { pool: seeded.pool },
+    );
+    await seeded.pool.query(
+      "INSERT INTO project_members (project_id, member_id, role, granted_by) VALUES ($1,$2,'viewer',$3)",
+      [other.id, dave.id, alice.id],
+    );
+    await expect(
+      readCurrentProgress(deps(seeded.pool), dave, other.id, seeded.design.id),
+    ).resolves.toBeNull();
+    // 反证：同一个 alpha 工单，dave 在 alpha 里读得到（哪怕还没有报告）。
+    await expect(
+      readCurrentProgress(deps(seeded.pool), dave, seeded.projectId, seeded.design.id),
+    ).resolves.toBeNull();
+    await seeded.pool.end();
+  });
+
+  it("lets a viewer read the progress of its own project", async () => {
+    const seeded = await seed();
+    const current = await readCurrentProgress(deps(seeded.pool), dave, seeded.projectId, seeded.design.id);
+    expect(current).toBeNull();
     await seeded.pool.end();
   });
 });

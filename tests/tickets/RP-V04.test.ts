@@ -263,7 +263,9 @@ async function seed(label = "alpha"): Promise<Seeded> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline({ pool ,
+      services: [{ serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, coordinator, project.id, repository.id, {
     ref: "main",
     sha: SHA_HEAD,
     observedAt: new Date("2026-11-30T09:00:00.000Z"),
@@ -470,8 +472,24 @@ function input(overrides: Partial<RecordValidationInput> = {}): RecordValidation
   };
 }
 
-function deps(pool: Pool, when: Date = at(120)): ValidationDeps {
-  return { pool, now: () => when };
+function deps(pool: Pool, when: Date = at(120), projectId?: string): ValidationDeps {
+  // `recordValidation` 现在要求这个 runner 在**这个项目**里有授权：
+  // 「是某台 runner」不等于「被这个项目委托」，否则任何服务账号都能往任意
+  // 项目伪造一条 passed 的独立验证记录，而审核门读的正是这张表。
+  return projectId === undefined
+    ? { pool, now: () => when }
+    : {
+        pool,
+        now: () => when,
+        services: [
+          {
+            serviceId: verifier.id,
+            projectId,
+            permissions: ["workOrder.read"],
+            enabled: true,
+          },
+        ],
+      };
 }
 
 async function validate(
@@ -484,7 +502,7 @@ async function validate(
   } = {},
 ): Promise<{ validation: ValidationRecord; replayed: boolean; gatesClosure: boolean }> {
   return recordValidation(
-    deps(seeded.pool, options.when ?? at(120)),
+    deps(seeded.pool, options.when ?? at(120), seeded.projectId),
     options.who ?? verifier,
     options.runId ?? seeded.runId,
     input(options.input),

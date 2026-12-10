@@ -201,6 +201,10 @@ export async function registerBaseline(
   input: RegisterBaselineInput,
 ): Promise<RegisterBaselineResult> {
   await requireObserver(principal);
+  // Being *a* coordinator is not being *this project's* coordinator. Without the
+  // project-scoped check, any service account could advance any project's
+  // baseline heads — pinning a commit the project never approved.
+  await requireProjectRole(deps, principal, projectId, "project.read");
 
   const ref = assertBaselineRef(input.ref);
   const sha = assertSha(input.sha);
@@ -345,11 +349,13 @@ export async function currentBaseline(
   // Reading a baseline is reading the project plan: any member may.
   await requireProjectRole(deps, principal, projectId, "project.read");
   const { rows } = await deps.pool.query<BaselineRow>(
+    // `AND b.project_id = $3` 与 `resolveBaselineForDispatch` 同一条约束：
+    // 少了它，项目 A 的成员可以拿项目 B 的 repositoryId 读到 B 的基线提交。
     `SELECT ${QUALIFIED_BASELINE_COLUMNS}
        FROM repository_baseline_heads h
        JOIN repository_baselines b ON b.id = h.baseline_id
-      WHERE h.repository_id = $1::uuid AND h.ref = $2`,
-    [repositoryId, ref],
+      WHERE h.repository_id = $1::uuid AND h.ref = $2 AND b.project_id = $3::uuid`,
+    [repositoryId, ref, projectId],
   );
   const row = rows[0];
   return row === undefined ? null : toBaseline(row);
@@ -368,10 +374,10 @@ export async function baselineHistory(
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
   const { rows } = await deps.pool.query<BaselineRow>(
     `SELECT ${BASELINE_COLUMNS} FROM repository_baselines
-      WHERE repository_id = $1::uuid AND ref = $2
+      WHERE repository_id = $1::uuid AND ref = $2 AND project_id = $3::uuid
       ORDER BY observed_at DESC, recorded_at DESC
-      LIMIT $3`,
-    [repositoryId, ref, limit],
+      LIMIT $4`,
+    [repositoryId, ref, projectId, limit],
   );
   return rows.map(toBaseline);
 }

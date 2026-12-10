@@ -240,7 +240,9 @@ async function seed(options: { claim?: boolean; dispatch?: boolean } = {}): Prom
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline({ pool ,
+      services: [{ serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, coordinator, project.id, repository.id, {
     ref: "main",
     sha: SHA_HEAD,
     observedAt: new Date("2026-11-30T09:00:00.000Z"),

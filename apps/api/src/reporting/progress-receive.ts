@@ -984,19 +984,29 @@ async function readPointerIn(
   return row === undefined ? null : toPointer(row);
 }
 
-/** 「这个工单现在到哪了」。没有报告就是 null——不造一个空指针出来。 */
+/**
+ * 「这个工单现在到哪了」。没有报告就是 null——不造一个空指针出来。
+ *
+ * 与 `readProgressHistory` 同一套授权：先按路径里的 `projectId` 校验调用方在
+ * 该项目里的读权限，再要求工单确实属于这个项目。此前只凭一个 workOrderId
+ * 就能读到任意项目的进度，而 workOrderId 是可枚举的 UUID。
+ */
 export async function readCurrentProgress(
   deps: RecordProgressDeps,
+  principal: Principal,
+  projectId: string,
   workOrderId: string,
 ): Promise<ProgressPointer | null> {
   const id = assertUuid(workOrderId, "workOrderId");
+  const scoped = assertUuid(projectId, "projectId");
+  await requireProjectRole(deps, principal, scoped, "workOrder.read");
   const projectRows = await deps.pool.query<{ project_id: string }>(
-    "SELECT project_id FROM work_orders WHERE id = $1",
-    [id],
+    "SELECT project_id FROM work_orders WHERE id = $1 AND project_id = $2",
+    [id, scoped],
   );
-  const projectId = projectRows.rows[0]?.project_id;
-  if (projectId === undefined) return null;
-  return readPointerIn(deps.pool, projectId, id);
+  const owner = projectRows.rows[0]?.project_id;
+  if (owner === undefined) return null;
+  return readPointerIn(deps.pool, owner, id);
 }
 
 /**

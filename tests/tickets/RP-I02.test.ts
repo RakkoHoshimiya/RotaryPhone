@@ -403,11 +403,28 @@ async function seed(options: { dispatch?: boolean } = {}): Promise<World> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, { kind: "coordinator", id: "coordinator@example.test" }, project.id, repository.id, {
-    ref: "main",
-    sha: SHA_HEAD,
-    observedAt: new Date("2026-11-30T09:00:00.000Z"),
-  });
+  // 基线登记要求该服务在本项目里有授权：基线头正是派工要用的那个提交。
+  await registerBaseline(
+    {
+      pool,
+      services: [
+        {
+          serviceId: "coordinator@example.test",
+          projectId: project.id,
+          permissions: ["project.read"],
+          enabled: true,
+        },
+      ],
+    },
+    { kind: "coordinator", id: "coordinator@example.test" },
+    project.id,
+    repository.id,
+    {
+      ref: "main",
+      sha: SHA_HEAD,
+      observedAt: new Date("2026-11-30T09:00:00.000Z"),
+    },
+  );
 
   const beforePick = await orderOf(pool, design.id);
   await selectHarness({ pool, admins: ADMINS }, { kind: "human", id: ALICE }, project.id, design.id, {

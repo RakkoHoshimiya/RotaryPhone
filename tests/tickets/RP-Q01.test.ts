@@ -258,7 +258,9 @@ async function seed(options: { withBaseline?: boolean; withHealth?: boolean } = 
     allowedRefs: ["main"],
   });
   if (options.withBaseline !== false) {
-    await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+    await registerBaseline({ pool ,
+      services: [{ serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, coordinator, project.id, repository.id, {
       ref: "main",
       sha: SHA_HEAD,
       observedAt: new Date("2026-11-30T09:00:00.000Z"),

@@ -37,6 +37,8 @@ import { apiError } from "../http/errors.ts";
 import { requirePrincipal } from "../auth/identity-plugin.ts";
 import type { Principal } from "../auth/principal.ts";
 import type { IntegrationBinding, ProjectGuardDeps, ServiceGrant } from "../auth/project-guard.ts";
+import { requireProjectRole } from "../auth/project-guard.ts";
+import { DOCUMENT_READ_PERMISSION } from "../documents/revision.ts";
 
 import { PROJECT_API_PREFIX, assertUniqueRoutes, type ProjectRoute } from "./project-routes.ts";
 
@@ -675,8 +677,13 @@ export function buildEvidenceRoutes(services: EvidenceRouteServices): ProjectRou
       path: "/projects/:projectId/work-orders/:workOrderId/progress",
       purpose: "本单当前进度",
       handler: async (request) => {
-        requirePrincipal(request);
-        const progress = await readCurrentProgress(deps, workOrderId(request));
+        const principal = requirePrincipal(request);
+        const progress = await readCurrentProgress(
+          deps,
+          principal,
+          projectId(request),
+          workOrderId(request),
+        );
         return { progress };
       },
     },
@@ -1005,8 +1012,13 @@ export function buildEvidenceRoutes(services: EvidenceRouteServices): ProjectRou
       path: "/projects/:projectId/features/:featureId/acceptance/revisions",
       purpose: "历史验收报告",
       handler: async (request) => {
-        requirePrincipal(request);
+        const principal = requirePrincipal(request);
         const feature = await scopedFeature(request);
+        // Rule 2 of this module says the module decides who may look. This one
+        // took only a pool, so any authenticated caller could read every
+        // project's acceptance reports by name — `featureId` is a UUID, but
+        // enumeration is not the barrier, authorisation is.
+        await requireProjectRole(deps, principal, projectId(request), DOCUMENT_READ_PERMISSION);
         const revisions = await readReportRevisions(services.pool, projectId(request), feature);
         return { revisions };
       },

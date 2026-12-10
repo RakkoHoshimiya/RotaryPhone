@@ -428,4 +428,36 @@ describe("RP-D07 history export", () => {
 
     await seeded.pool.end();
   });
+
+  it("hides post-approval drafts from a viewer but still exports the approved text", async () => {
+    // 已批准文档之后又写了新草稿：viewer 只看得到 r1，写者看得到全部。
+    const seeded = await seed();
+    await approve(seeded, 1, "a");
+
+    await saveRevision(
+      { pool: seeded.pool },
+      bob,
+      seeded.projectId,
+      seeded.documentId,
+      { body: "# 需求\n\n第二版草稿。\n", expectedVersion: 1, commandKey: "k-draft2" },
+    );
+
+    const viewerView = await exportHistory({ pool: seeded.pool }, dave, seeded.projectId, seeded.documentId);
+    expect(viewerView.revisions.map((r) => r.rev)).toEqual([1]);
+    expect(viewerView.bytes.toString("utf8")).not.toContain("第二版草稿");
+
+    const writerView = await exportHistory({ pool: seeded.pool }, bob, seeded.projectId, seeded.documentId);
+    expect(writerView.revisions.map((r) => r.rev)).toEqual([1, 2]);
+
+    await seeded.pool.end();
+  });
+
+  it("does not mark a structured revision as tampered with", async () => {
+    // `document_revisions.sha256` 覆盖正文**与**结构化载荷。只对正文重算，
+    // 会把每一版带 criteria / 实现卡的修订都标成「哈希不一致，勿引用」。
+    const seeded = await seed();
+    const history = await exportHistory({ pool: seeded.pool }, dave, seeded.projectId, seeded.documentId);
+    expect(history.bytes.toString("utf8")).not.toContain("哈希不一致");
+    await seeded.pool.end();
+  });
 });

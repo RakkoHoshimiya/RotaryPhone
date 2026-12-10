@@ -255,11 +255,23 @@ async function seed(): Promise<Seeded> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline(
+    {
+      pool,
+      // `registerBaseline` 要求该服务在本项目里有授权：基线头正是派工要用的提交。
+      services: [
+        { serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true },
+      ],
+    },
+    coordinator,
+    project.id,
+    repository.id,
+    {
     ref: "main",
     sha: SHA_HEAD,
-    observedAt: new Date("2023-11-30T09:00:00.000Z"),
-  });
+      observedAt: new Date("2023-11-30T09:00:00.000Z"),
+    },
+  );
 
   const before = await readOrderRow(pool, design.id);
   await selectHarness({ pool, admins: ADMINS }, alice, project.id, design.id, {
@@ -633,6 +645,26 @@ describe("response headers", () => {
     expect(header(headers, "x-artifact-sha256")).toBe("e".repeat(64));
     expect(Object.keys(headers).some((name) => name.includes("storage"))).toBe(false);
     expect(JSON.stringify(headers)).not.toContain("storage");
+  });
+
+  it("never emits a header value that would break the response line", () => {
+    // 含 CR/LF 的 contentType 会让 node 抛 ERR_INVALID_CHAR，把下载变成 500；
+    // 严格说还可能是响应头注入。入口已经校验，这里是最后一道兜底。
+    for (const contentType of [
+      "text/plain;a=b\r\nc=d",
+      "text/plain\n",
+      "text/plain\u2028x",
+      "text/plain\u0000",
+    ]) {
+      const headers = downloadHeaders({ descriptor: descriptor({ contentType }) });
+      expect(header(headers, "content-type"), JSON.stringify(contentType)).toBe(
+        "application/octet-stream",
+      );
+    }
+    // 合法值不受影响。
+    expect(
+      header(downloadHeaders({ descriptor: descriptor({ contentType: "text/plain; charset=utf-8" }) }), "content-type"),
+    ).toBe("text/plain; charset=utf-8");
   });
 
   it("never lets a cached copy outlive the permission check", () => {

@@ -463,11 +463,27 @@ export async function downloadArtifact(
  * 摘要不走 `ETag`：`ETag` 的语义是「这个表示有没有变」，而我们要说的是
  * 「这就是那份字节」。两者的强弱比较规则不一样，混用会让缓存层做出错误决定。
  */
+/**
+ * Header values must be a single line of printable ASCII. Anything else is
+ * replaced rather than thrown, because the response is still a valid download.
+ */
+function safeHeaderValue(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (!/[\u0000-\u001f\u007f\u2028\u2029]/.test(value)) return value;
+  return "application/octet-stream";
+}
+
 export function downloadHeaders(input: DownloadHeaderInput): Record<string, string> {
   const { descriptor } = input;
   const shouldInline = input.inline === true && isInlineSafe(descriptor.contentType);
   return {
-    "content-type": descriptor.contentType,
+    // Defence in depth: validation happens on the way in, but a row written before
+    // that check existed — or by a future caller that forgets it — must not be able
+    // to make the header writer throw. A line break in a header value is a 500 at
+    // best and header injection at worst, so anything that is not a printable
+    // single-line value falls back to the opaque type.
+    "content-type": safeHeaderValue(descriptor.contentType),
+
     "content-length": String(descriptor.byteSize),
     "content-disposition": contentDisposition(descriptor.filename, shouldInline),
     "x-artifact-sha256": descriptor.sha256,

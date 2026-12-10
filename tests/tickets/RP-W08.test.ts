@@ -210,7 +210,9 @@ async function seed(): Promise<Seeded> {
     sourceRef: "https://git.example.test/rotary/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  const observed = await registerBaseline({ pool, now: () => NOW }, sync, project.id, repository.id, {
+  const observed = await registerBaseline({ pool, now: () => NOW ,
+      services: [{ serviceId: sync.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, sync, project.id, repository.id, {
     ref: "main",
     sha: "c".repeat(40),
   });

@@ -82,6 +82,13 @@ export const MAX_ARTIFACT_BYTES = 256 * 1024 * 1024;
 
 export const MAX_FILENAME_LENGTH = 255;
 export const MAX_CONTENT_TYPE_LENGTH = 200;
+
+/**
+ * A media type plus optional `; key=value` parameters. Tabs and spaces are fine
+ * inside a parameter; CR, LF and the Unicode line separators are not, because they
+ * end the header line.
+ */
+const MIME_TYPE_PATTERN = /^[\w.+-]+\/[\w.+-]+(;[ \t]*[\w.+-]+=(\"[^\"\r\n\u0000-\u001f\u2028\u2029]*\"|[\w.+-]+))*[ \t]*$/;
 export const MAX_ARTIFACTS_PER_LIST = 200;
 export const DEFAULT_ARTIFACT_LIST_LIMIT = 50;
 
@@ -408,7 +415,11 @@ function assertContentType(raw: unknown): string {
       field: "contentType",
     });
   }
-  if (!/^[\w.+-]+\/[\w.+-]+(;[\w\s=."-]+)*$/.test(trimmed)) {
+  // `\s` in a JS regex matches CR/LF/U+2028/U+2029 as well as spaces, so the old
+  // pattern accepted `text/plain;a=b\r\nc=d` — which then made Fastify's header
+  // writer throw `ERR_INVALID_CHAR` and turned every download of that artifact into
+  // a 500. Spaces are allowed inside parameters; line breaks are not.
+  if (!MIME_TYPE_PATTERN.test(trimmed)) {
     throw apiError.validation("contentType 不是合法的 MIME 类型", { field: "contentType" });
   }
   return trimmed;

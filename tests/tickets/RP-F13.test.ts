@@ -5,6 +5,7 @@ import { migrate, type MigrationFile } from "@rotaryphone/api/db/migrate";
 import { createPool } from "@rotaryphone/api/db/pool";
 import { ApiError } from "@rotaryphone/api/http/errors";
 import type { Principal } from "@rotaryphone/api/auth/principal";
+import type { ServiceGrant } from "@rotaryphone/api/auth/project-guard";
 import { createProject } from "@rotaryphone/api/projects/create";
 import { readEvents } from "@rotaryphone/api/events/project-log";
 import { registerRepository } from "@rotaryphone/api/repos/registry";
@@ -110,6 +111,18 @@ async function seed(): Promise<Seeded> {
   return { pool, projectId: project.id, repositoryId: repository.id };
 }
 
+/**
+ * `registerBaseline` 现在要求这个服务在**这个项目**里有授权，而不只是
+ * 「身份是 coordinator」。基线登记会推动 repository_baseline_heads，正是
+ * 派工要用的那个提交，所以「是某台协调器」不等于「被这个项目委托」。
+ */
+function depsFor(pool: Pool, projectId: string): { pool: Pool; services: ServiceGrant[] } {
+  return {
+    pool,
+    services: [{ serviceId: coordinator.id, projectId, permissions: ["project.read"], enabled: true }],
+  };
+}
+
 describe("RP-F13 sha and ref validation", () => {
   it("accepts complete object names only", () => {
     expect(assertSha(SHA_A)).toBe(SHA_A);
@@ -159,7 +172,7 @@ describe("RP-F13 observation authority", () => {
         "FORBIDDEN",
       );
       expect(BASELINE_OBSERVER_KIND).toBe("coordinator");
-      const result = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const result = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
       });
@@ -176,7 +189,7 @@ describe("RP-F13 observation authority", () => {
       const other = await createProject(alice, { slug: "beta", name: "Beta" }, { pool });
       // 404 rather than 403: an outsider must not be able to probe ids.
       await expectApiError(
-        registerBaseline({ pool }, coordinator, other.id, repositoryId, {
+        registerBaseline(depsFor(pool, projectId), coordinator, other.id, repositoryId, {
           ref: "main",
           sha: SHA_A,
         }),
@@ -188,11 +201,42 @@ describe("RP-F13 observation authority", () => {
     }
   });
 
+  it("refuses a coordinator that this project never granted", async () => {
+    // 「是一台协调器」不等于「被这个项目委托」。缺了项目级授权，任何服务账号
+    // 都能推动任意项目的基线头 —— 也就是钉死一个项目从没批准过的提交。
+    const { pool, projectId, repositoryId } = await seed();
+    try {
+      // 授权在别的项目上，调用指向本项目：应当被当作不存在。
+      const other = await createProject(alice, { slug: "gamma", name: "Gamma" }, { pool });
+      await expectApiError(
+        registerBaseline(depsFor(pool, other.id), coordinator, projectId, repositoryId, {
+          ref: "main",
+          sha: SHA_A,
+        }),
+        "NOT_FOUND",
+      );
+      // 被禁用的授权同样拒绝。
+      const disabled = {
+        pool,
+        services: [
+          { serviceId: coordinator.id, projectId, permissions: ["project.read" as const], enabled: false },
+        ],
+      };
+      await expectApiError(
+        registerBaseline(disabled, coordinator, projectId, repositoryId, { ref: "main", sha: SHA_B }),
+        "FORBIDDEN",
+      );
+      await other; // 仅为让项目确实被创建
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("refuses a ref the repository never authorised", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
       const error = await expectApiError(
-        registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+        registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
           ref: "release/2027",
           sha: SHA_A,
         }),
@@ -212,12 +256,12 @@ describe("RP-F13 append-only history", () => {
   it("keeps the old observation when the ref moves", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      const first = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const first = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
         observedAt: "2026-11-20T09:00:00.000Z",
       });
-      const second = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const second = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_B,
         observedAt: "2026-11-20T10:00:00.000Z",
@@ -239,7 +283,7 @@ describe("RP-F13 append-only history", () => {
   it("refuses to rewrite a recorded observation", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
       });
@@ -258,12 +302,12 @@ describe("RP-F13 append-only history", () => {
   it("treats a repeated report as a no-op", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      const first = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const first = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
         observedAt: "2026-11-20T09:00:00.000Z",
       });
-      const second = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const second = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
         observedAt: "2026-11-20T09:05:00.000Z",
@@ -292,13 +336,13 @@ describe("RP-F13 head and dispatch", () => {
   it("never moves the head backwards on an out-of-order report", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
         observedAt: "2026-11-20T10:00:00.000Z",
       });
       // A slow poll that started at 09:00 and finished after the 10:00 one.
-      const late = await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      const late = await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_B,
         observedAt: "2026-11-20T09:00:00.000Z",
@@ -322,12 +366,12 @@ describe("RP-F13 head and dispatch", () => {
       // Nothing observed yet: the caller decides what "not ready" means.
       expect(await resolveBaselineForDispatch({ pool }, projectId, repositoryId, "main")).toBeNull();
 
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
         observedAt: "2026-11-20T09:00:00.000Z",
       });
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_B,
         observedAt: "2026-11-20T10:00:00.000Z",
@@ -347,7 +391,7 @@ describe("RP-F13 head and dispatch", () => {
   it("records one project event per new observation", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
       });
@@ -406,7 +450,7 @@ describe("RP-F13 migration shape", () => {
   it("cascades with the repository it describes", async () => {
     const { pool, projectId, repositoryId } = await seed();
     try {
-      await registerBaseline({ pool }, coordinator, projectId, repositoryId, {
+      await registerBaseline(depsFor(pool, projectId), coordinator, projectId, repositoryId, {
         ref: "main",
         sha: SHA_A,
       });

@@ -768,7 +768,9 @@ async function seedRun(): Promise<Run> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, { kind: "coordinator", id: "coordinator" }, project.id, repository.id, {
+  await registerBaseline({ pool ,
+      services: [{ serviceId: { kind: "coordinator", id: "coordinator" }.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, { kind: "coordinator", id: "coordinator" }, project.id, repository.id, {
     ref: "main",
     sha: SHA_HEAD,
     observedAt: at(-10800),

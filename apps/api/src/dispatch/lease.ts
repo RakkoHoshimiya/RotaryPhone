@@ -331,16 +331,17 @@ export async function requireLease(
   }
 
   if (lease.fence !== fence) {
+    // The correct fence is a credential for this lease. Echoing it back tells a
+    // caller that guessed wrong exactly the value it needs to try again with,
+    // which is the one thing fencing exists to prevent.
     throw refused("fence-mismatch", "fence 与当前租约不一致，这次写属于已失效的 owner", {
       runId: input.runId,
-      currentFence: lease.fence,
     });
   }
 
   if (lease.worker_id !== workerId) {
     throw refused("worker-mismatch", "租约属于另一台 worker，不能代它写入", {
       runId: input.runId,
-      leaseWorker: lease.worker_id,
     });
   }
 
@@ -418,7 +419,6 @@ export async function heartbeat(
     if (lease.worker_id !== workerId) {
       throw refused("worker-mismatch", "租约属于另一台 worker，不能替它续租", {
         runId,
-        leaseWorker: lease.worker_id,
       });
     }
     if (lease.lease_until.getTime() <= now.getTime()) {

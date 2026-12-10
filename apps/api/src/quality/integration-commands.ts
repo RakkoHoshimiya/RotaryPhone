@@ -1292,16 +1292,13 @@ export async function recordIntegrationReceipt(
     const row = await lockIntent(client, id);
 
     if (row.owner !== principal.id) {
-      throw new ApiError("FORBIDDEN", `这条意图由 ${row.owner} 持有，不是当前服务`, {
+      throw new ApiError("FORBIDDEN", "这条意图由其他服务持有，不是当前服务", {
         refusal: "not-the-owner",
-        owner: row.owner,
       });
     }
     if (row.fence !== fence) {
       throw new ApiError("CONFLICT", "回执的 fence 不是当前尝试的；这是一张陈旧的回执", {
         refusal: "stale-fence",
-        expected: row.fence,
-        received: fence,
       });
     }
     if (!(INTENT_OPEN_STATES as readonly string[]).includes(row.state)) {

@@ -278,7 +278,9 @@ async function setup(label = "alpha"): Promise<World> {
     sourceRef: "https://git.example.test/team/rotaryphone.git",
     allowedRefs: ["main"],
   });
-  await registerBaseline({ pool }, coordinator, project.id, repository.id, {
+  await registerBaseline({ pool ,
+      services: [{ serviceId: coordinator.id, projectId: project.id, permissions: ["project.read"], enabled: true }],
+    }, coordinator, project.id, repository.id, {
     ref: "main",
     sha: SHA_HEAD,
     observedAt: new Date("2026-11-30T09:00:00.000Z"),
@@ -592,8 +594,22 @@ function validationInput(overrides: Partial<RecordValidationInput> = {}): Record
   };
 }
 
-function validationDeps(pool: Pool): ValidationDeps {
-  return { pool, now: () => at(150) };
+function validationDeps(pool: Pool, projectId?: string): ValidationDeps {
+  // 与 V04 同一原因：`recordValidation` 要求 runner 在目标项目里有授权。
+  return projectId === undefined
+    ? { pool, now: () => at(150) }
+    : {
+        pool,
+        now: () => at(150),
+        services: [
+          {
+            serviceId: verifier.id,
+            projectId,
+            permissions: ["workOrder.read"],
+            enabled: true,
+          },
+        ],
+      };
 }
 
 async function validate(
@@ -602,7 +618,7 @@ async function validate(
   overrides: Partial<RecordValidationInput> = {},
 ): Promise<ValidationRecord> {
   const outcome = await recordValidation(
-    validationDeps(world.pool),
+    validationDeps(world.pool, world.projectId ?? undefined),
     verifier,
     runId,
     validationInput(overrides),
