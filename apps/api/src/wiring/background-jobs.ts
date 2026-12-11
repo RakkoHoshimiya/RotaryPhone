@@ -193,6 +193,8 @@ export function createBackgroundScheduler(options: BackgroundSchedulerOptions): 
   const stopGraceMs = Math.max(0, options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
 
   const seen = new Set<string>();
+  /** 正在进行的那一轮 tick；`null` 表示空闲。见 `tick()` 里的说明。 */
+  let ticking: Promise<readonly BackgroundJobRecord[]> | null = null;
   const states: JobState[] = options.jobs.map((job) => {
     if (job.name.trim() === "") {
       throw new Error("后台作业必须有一个非空名字；日志和统计都按名字归类");
@@ -311,6 +313,39 @@ export function createBackgroundScheduler(options: BackgroundSchedulerOptions): 
     if (Number.isNaN(atMs)) throw new Error("tick 收到的时间点无效");
     const out: BackgroundJobRecord[] = [];
     if (stopped) return out;
+
+    // 调度器级互斥：任何时刻整个调度器只跑一个 tick。
+    //
+    // 这正是 `start()` 每秒触发一次的原因 —— 它不等上一次结束。只靠每个作业
+    // 自己的 `inFlight` 是不够的：当作业 1 比 tick 间隔还慢时，第二次 tick 看到
+    // 它在跑，把它记成 skipped，然后**接着启动作业 2**，两个作业就同时在写库了。
+    // 文件顶部「三个作业必须串行」的契约是这样被悄悄破掉的。
+    if (ticking !== null) {
+      return [
+        toRecord(
+          "(scheduler)",
+          -1,
+          at,
+          "skipped",
+          at,
+          "上一轮 tick 还没跑完；整个调度器同一时刻只跑一轮",
+          {},
+        ),
+      ];
+    }
+    ticking = runTick(at, atMs, out);
+    try {
+      return await ticking;
+    } finally {
+      ticking = null;
+    }
+  }
+
+  async function runTick(
+    at: Date,
+    atMs: number,
+    out: BackgroundJobRecord[],
+  ): Promise<readonly BackgroundJobRecord[]> {
 
     // **一个接一个**，不是一起。三个作业（重算 / 扫描 / 派工）各自幂等，但
     // 同时跑并不幂等：派工看的是「工单 ready 且没有活动运行」，而重算正在推进

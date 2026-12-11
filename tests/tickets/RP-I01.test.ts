@@ -873,6 +873,53 @@ describe("RP-I01 events and watermarks", () => {
     }
   });
 
+  it("stops polling once the client goes away", async () => {
+    // 客户端断开（刷新页面、切标签页、断网）不会自动让服务端停下。只查一次
+    // `request.raw.destroyed` 只覆盖「建连时已经断了」；此后每 2 秒一次的轮询
+    // 会一直跑到进程重启，每刷新一次就多留一个。
+    const world = await seedWorld();
+    // 把池的 `query` 包一层计数。`pg.Pool` 没有可监听的 query 事件，而这条
+    // 连接的所有读都会经过它自己的池，所以包装是最直接的观测点。
+    const pool = world.pool as unknown as {
+      query: (...args: unknown[]) => Promise<unknown>;
+    };
+    const original = pool.query.bind(world.pool);
+    let queries = 0;
+    pool.query = (...args: unknown[]): Promise<unknown> => {
+      queries += 1;
+      return original(...args);
+    };
+    await world.app.listen({ port: 0, host: "127.0.0.1" });
+    const address = world.app.server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+
+    const controller = new AbortController();
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${port}${PREFIX}/projects/${world.projectId}/events/stream?after=0`,
+        { headers: { authorization: `Bearer ${alice}` }, signal: controller.signal },
+      );
+      expect(response.status).toBe(200);
+      await response.body!.getReader().read();
+      const beforeAbort = queries;
+
+      controller.abort();
+      // 给服务端一个机会去处理 close 事件。
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const atAbort = queries;
+      // 断开之后应该已经不再轮询。轮询间隔是 2 秒（DEFAULT_RETRY_HINT_MS），
+      // 所以要观察超过两个周期才可能看到差别 —— 等 1.5 秒的话，两种实现都
+      // 还没到下一个查询点，测不出任何东西。
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      expect(beforeAbort).toBeGreaterThan(0);
+      expect(queries - atAbort).toBe(0);
+    } finally {
+      controller.abort();
+      await world.app.close();
+      await world.pool.end();
+    }
+  });
+
   it("refuses the stream without a credential, before it can hijack", async () => {
     const world = await seedWorld();
     const reply = await call(world.app, "GET", `${PREFIX}/projects/${world.projectId}/events/stream`, {

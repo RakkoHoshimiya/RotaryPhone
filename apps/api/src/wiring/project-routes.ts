@@ -43,6 +43,7 @@ import {
   type DocumentDeps,
 } from "../documents/revision.ts";
 import { getReviewState, reviewRevision } from "../documents/review.ts";
+import { contentDisposition } from "../documents/export.ts";
 import { exportRevision } from "../documents/export.ts";
 
 import {
@@ -590,7 +591,9 @@ export function buildProjectRoutes(services: ProjectRouteServices): ProjectRoute
           Number(pathOf(request, "rev")),
           { expectedSha256: queryValue(request, "sha256") as never },
         );
-        const disposition = `attachment; filename="${result.asciiFilename}"; filename*=UTF-8''${result.encodedFilename}`;
+        // `contentDisposition()` 已经拼好了 `filename*=UTF-8''…`。再手写一次前缀
+        // 会得到 `filename*=UTF-8''UTF-8''…` —— 非法头，而且没有转义引号。
+        const disposition = contentDisposition(result.filename);
         return {
           status: 200,
           raw: true,
@@ -1101,26 +1104,47 @@ export function buildProjectRoutes(services: ProjectRouteServices): ProjectRoute
           lastEventId: request.headers["last-event-id"] as string | undefined,
         };
 
+        // 断线必须能叫停服务端的轮询。只查一次 `destroyed` 是不够的：它只覆盖
+        // 「建连时已经断了」，而客户端刷新页面、切标签页、断网都发生在之后。
+        // 没有这个信号，`runEventStream` 会每 2 秒查一次库、往一个已经关掉的
+        // socket 写帧，直到进程重启 —— 每次刷新都留下一个。
+        const disconnect = new AbortController();
+        const abortOnClose = (): void => {
+          disconnect.abort();
+        };
+        request.raw.once("close", abortOnClose);
+        reply.raw.once("close", abortOnClose);
+        const signal = mergeSignals(
+          request.raw.destroyed ? AbortSignal.abort() : undefined,
+          disconnect.signal,
+        );
+
         const session = await openEventStream({
           deps,
           projectId: id,
           principal,
           cursorInput,
-          signal: request.raw.destroyed ? AbortSignal.abort() : undefined,
+          signal,
         });
 
         void reply.hijack();
         reply.raw.writeHead(200, sseHeaders());
         try {
-          await runEventStream(session, (frame) => {
-            reply.raw.write(frame);
-          });
+          await runEventStream(
+            session,
+            (frame) => {
+              reply.raw.write(frame);
+            },
+            { signal },
+          );
         } catch (error) {
           const { body } = toErrorBody(error, String(request.id));
           reply.raw.write(
             `event: streamClosed\ndata: ${JSON.stringify({ reason: "error", code: body.code })}\n\n`,
           );
         } finally {
+          request.raw.off("close", abortOnClose);
+          reply.raw.off("close", abortOnClose);
           reply.raw.end();
         }
         return reply;
@@ -1129,6 +1153,23 @@ export function buildProjectRoutes(services: ProjectRouteServices): ProjectRoute
   ];
 
   return routes;
+}
+
+/** 两个可选信号合并成一个；只有一个时直接用它，一个都没有时返回 undefined。 */
+function mergeSignals(
+  first: AbortSignal | undefined,
+  second: AbortSignal,
+): AbortSignal {
+  if (first === undefined) return second;
+  if (first.aborted) return first;
+  if (second.aborted) return second;
+  const merged = new AbortController();
+  const forward = (): void => {
+    merged.abort();
+  };
+  first.addEventListener("abort", forward, { once: true });
+  second.addEventListener("abort", forward, { once: true });
+  return merged.signal;
 }
 
 /** Kept out of the module graph of the scheduler on purpose: this is routing. */

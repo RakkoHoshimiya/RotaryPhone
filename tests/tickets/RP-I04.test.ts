@@ -420,6 +420,56 @@ describe("RP-I04 后台作业串行", () => {
     await scheduler.stop("test");
   });
 
+  it("第二个 tick 不会与第一个 tick 里还在跑的作业并发", async () => {
+    // `start()` 每秒调一次 `tick()`，而 `tick()` 内部是逐个 await 的。
+    // 当第 1 个作业比 tick 间隔还慢时，第二次 tick 看到 job1 在跑，只把它记成
+    // skipped，然后**接着启动 job2** —— 于是 job1 和 job2 同时在写库，
+    // 直接违反「三个作业必须严格串行」这个前提。
+    const events: string[] = [];
+    let openGate: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+
+    const slowFirst: BackgroundJob = {
+      name: "first",
+      intervalMs: 1,
+      async run(): Promise<BackgroundJobReport> {
+        events.push("first:start");
+        await gate;
+        events.push("first:end");
+        return { ok: true };
+      },
+    };
+    const second: BackgroundJob = {
+      name: "second",
+      intervalMs: 1,
+      async run(): Promise<BackgroundJobReport> {
+        events.push("second:start");
+        return { ok: true };
+      },
+    };
+
+    const scheduler = createBackgroundScheduler({ jobs: [slowFirst, second] });
+    const at = new Date(Date.now() + 1_000);
+    // 第一次 tick 不等：它卡在 gate 上。
+    const first = scheduler.tick(at);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events).toEqual(["first:start"]);
+
+    // 第二次 tick：此时 first 仍然在跑。
+    const secondTick = scheduler.tick(new Date(at.getTime() + 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 关键断言：second 绝不能在这里启动。
+    expect(events).toEqual(["first:start"]);
+
+    openGate();
+    await first;
+    await secondTick;
+    expect(events).toEqual(["first:start", "first:end", "second:start"]);
+    await scheduler.stop("test");
+  });
+
   it("作业的间隔从结束算起，不是从开始算起", async () => {
     let clock = new Date("2026-11-30T12:00:00.000Z");
     const now = (): Date => clock;

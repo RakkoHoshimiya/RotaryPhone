@@ -78,6 +78,23 @@ export function toErrorBody(error: unknown, requestId: string): { status: number
     };
   }
 
+  // Fastify's own 4xx (bad JSON, body too large, unsupported media type) carry a
+  // `statusCode`. Ignoring it turned every malformed request into a 500, which
+  // both hides the real cause and pollutes the error-rate alerting.
+  if (typeof foreign.statusCode === "number" && foreign.statusCode >= 400 && foreign.statusCode < 500) {
+    const status = foreign.statusCode;
+    return {
+      status,
+      body: {
+        // 错误码表是封闭的，4xx 统一用 VALIDATION_FAILED：语义都是「请求本身
+        // 有问题」。真正的区分靠 HTTP 状态码本身（400 / 413 / 415）与 message。
+        code: "VALIDATION_FAILED",
+        message: message ?? "请求无法被接受",
+        requestId,
+      },
+    };
+  }
+
   // Never leak a stack trace or an internal message to the client.
   return {
     status: ERROR_STATUS.INTERNAL,
