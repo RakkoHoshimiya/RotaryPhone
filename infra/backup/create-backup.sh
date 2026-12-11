@@ -102,6 +102,63 @@ require_env() {
     [ -n "${!name:-}" ] || fail "$EXIT_USAGE" "missing-environment" "$name 未设置"
 }
 
+# ---------------------------------------------------------------- 口令
+
+# pgpass 的字段用 `:` 分隔，字段里出现时要转义。
+pgpass_escape() {
+    printf '%s' "${1//:/\\:}"
+}
+
+# 把 `postgres://user:pass@host:port/db` 拆成 psql 用得到的 pgpass 行。
+# 只认 URL 形式；密码里可能含 `@`，所以按**最后一个** `@` 切分。
+write_pgpass() {
+    local url="$1" target="$2"
+    local rest="${url#*://}"
+    local userinfo="${rest%@*}"
+    local after="${rest##*@}"
+    local user="${userinfo%%:*}"
+    local password=""
+    if [[ "$userinfo" == *:* ]]; then
+        password="${userinfo#*:}"
+    fi
+    # 口令里的百分号编码还原成字符；连接串允许编码，pgpass 不允许。
+    password="$(printf '%b' "${password//%/\\x}")"
+
+    local hostport="${after%%/*}"
+    local database="${after#*/}"
+    database="${database%%\?*}"
+    local host="${hostport%%:*}"
+    local port="5432"
+    if [[ "$hostport" == *:* ]]; then
+        port="${hostport##*:}"
+    fi
+    if [[ -z "$host" ]]; then
+        host="127.0.0.1"
+    fi
+
+    # pgpass 的字段用 `:` 分隔，出现时要转义。
+    umask 077
+    printf '%s:%s:%s:%s:%s\n' \
+        "$(pgpass_escape "$host")" "$(pgpass_escape "$port")" \
+        "$(pgpass_escape "$database")" "$(pgpass_escape "$user")" \
+        "$password" >"$target"
+    chmod 600 "$target"
+}
+
+# 去掉连接串里的口令，得到可以出现在命令行上的形式。
+strip_password() {
+    local url="$1"
+    local rest="${url#*://}"
+    if [[ "$rest" != *@* ]]; then
+        printf '%s\n' "$url"
+        return
+    fi
+    local userinfo="${rest%@*}"
+    local after="${rest##*@}"
+    local user="${userinfo%%:*}"
+    printf '%s://%s@%s\n' "${url%%://*}" "$user" "$after"
+}
+
 # ---------------------------------------------------------------- create
 
 cmd_create() {
@@ -128,13 +185,35 @@ cmd_create() {
     trap 'rmdir "$FREEZE_LOCK" 2>/dev/null || true' EXIT
 
     local backup_id="${BACKUP_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
-    case "$backup_id" in
-        */*|.*) fail "$EXIT_USAGE" "invalid-backup-id" "备份编号不能含 / 或以 . 开头：$backup_id" ;;
-    esac
+    # 这个值会进路径，也会被拼进 psql 脚本。只拦 `/` 和开头的 `.` 不够：
+    # `x'; touch /tmp/pwned; '` 这样的编号能把命令拼进 `\!` 行。
+    # 全字符集白名单是唯一能同时守住「路径」和「脚本」两处的地方。
+    if [[ ! "$backup_id" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        fail "$EXIT_USAGE" "invalid-backup-id" \
+            "备份编号只能含字母、数字、点、下划线和短横线：$backup_id"
+    fi
+    if [[ "$backup_id" == .* ]]; then
+        fail "$EXIT_USAGE" "invalid-backup-id" "备份编号不能以点开头：$backup_id"
+    fi
 
     local work="$BACKUP_ROOT/.tmp/$backup_id"
     rm -rf "$work"
     mkdir -p "$work/artifacts" || fail "$EXIT_IO" "io-failed" "无法创建工作目录"
+
+    # 口令不进命令行，也不进 psql 脚本。
+    #
+    # 此前 `$DATABASE_URL`（含明文口令）既作为 psql/pg_dump 的参数出现（宿主机
+    # `ps aux` 可见），又被原样写进 `.session.sql`。改成 pgpass 之后，命令行上只有
+    # 不带口令的连接串，口令只存在于一个 0600 的临时文件里，退出时由 trap 清掉。
+    local pgpass="$work/.pgpass"
+    # 不是 local：`\!` 起的是子 shell，看不到函数的局部变量；导出之后它才是
+    # 真正的环境变量，pg_dump 那一行才能读到。
+    conn_no_pw="$(strip_password "$DATABASE_URL")"
+    export conn_no_pw
+    write_pgpass "$DATABASE_URL" "$pgpass"
+    export PGPASSFILE="$pgpass"
+    # 让 psql 在被要求输密码时直接失败，而不是挂在终端上等输入。
+    export PGPASSWORD=""
 
     local started_at
     started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -187,11 +266,11 @@ SQL
     # `\!` 里不展开 psql 变量，所以快照标识先写文件，pg_dump 再从文件读。
     cat >>"$script" <<SQL
 \setenv RP_SNAPSHOT :snap
-\! $PG_DUMP_BIN --snapshot="\${RP_SNAPSHOT}" --format=custom --no-owner --no-privileges --file '$dump_file' "$DATABASE_URL"
+\! $PG_DUMP_BIN --snapshot="\${RP_SNAPSHOT}" --format=custom --no-owner --no-privileges --file '$dump_file' "$conn_no_pw"
 COMMIT;
 SQL
 
-    if ! "$PSQL_BIN" "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$script" \
+    if ! "$PSQL_BIN" "$conn_no_pw" -X -q -v ON_ERROR_STOP=1 -f "$script" \
         >"$work/.psql.log" 2>"$work/.psql.err"; then
         local detail
         detail="$(tail -n 4 "$work/.psql.err" "$work/.psql.log" 2>/dev/null | tr '\n' ' ')"
@@ -365,6 +444,11 @@ SQL
 
     local final_dir="$BACKUP_ROOT/$backup_id"
     [ ! -e "$final_dir" ] || fail "$EXIT_IO" "backup-exists" "同名备份已存在：$final_dir"
+
+    # 会话脚本里有完整的 `$DATABASE_URL`（含明文口令），psql 日志同理。
+    # 它们只是这一次运行的脚手架，绝不能跟着备份一起被永久保存 —— 备份介质
+    # 往往是异地、长期、甚至只读归档，密码跟着去那里是最坏的一种落盘。
+    rm -f "$work/.session.sql" "$work/.psql.log" "$work/.psql.err" "$work/.pgpass" || true
 
     mv "$work" "$final_dir" || fail "$EXIT_IO" "io-failed" "发布失败"
     : >"$final_dir/BACKUP.READY"

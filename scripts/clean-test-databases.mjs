@@ -27,7 +27,9 @@
 import { createPool } from "../apps/api/src/db/pool.ts";
 
 const SCHEMA_PATTERN = /^rp_[a-z0-9_]*?_(?:\d+_\d+|order_\d+|probe_?[a-z]*_\d+|probe_\d+)$/;
-const DATABASE_PATTERN = /^rp_(?:o01|o02)_/;
+// 前缀之后只允许安全字符。原来只校验前缀，一个名字里带双引号的库就能把
+// `DROP DATABASE "…"` 拼成任意 SQL。
+const DATABASE_PATTERN = /^rp_(?:o01|o02)_[a-z0-9_]+$/;
 
 function parseArgs(argv) {
   const options = { dryRun: false, keepHours: 0 };
@@ -61,8 +63,13 @@ function parseArgs(argv) {
  */
 async function newestActivity(pool, schema) {
   const { rows } = await pool.query(
+    // `pg_relation_filepath` 返回形如 `base/16384/16400`。原来取的是
+    // `split_part(…, '/', 1)`，那恒为字符串 `'base'` —— 等于每次都去读整个
+    // `$PGDATA/base` 目录的修改时间，于是只要库里有任何活动，`--keep-hours`
+    // 就会把所有非空 schema 都判成「活跃」并跳过清理。
+    // `missing_ok = true` 让刚建好、还没落盘的对象不报错。
     `SELECT max(greatest(
-              COALESCE(pg_stat_file(split_part(pg_relation_filepath(c.oid), '/', 1)).modification, to_timestamp(0)),
+              COALESCE(pg_stat_file(pg_relation_filepath(c.oid), true).modification, to_timestamp(0)),
               to_timestamp(0)
             )) AS newest
        FROM pg_class c
@@ -149,14 +156,18 @@ async function main() {
       for (const name of databasesToDrop) process.stdout.write(`  会删数据库 ${name}\n`);
     } else {
       // DROP DATABASE 不能在事务里，也不能删当前连着的那个；WITH (FORCE) 断开残留连接。
+      let dropped = 0;
       for (const name of databasesToDrop) {
         try {
-          await pool.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+          // 标识符里的双引号要成对才能安全嵌进带引号的标识符。
+          await pool.query(`DROP DATABASE IF EXISTS "${name.replaceAll('"', '""')}" WITH (FORCE)`);
+          dropped += 1;
         } catch {
           process.stdout.write(`  跳过 ${name}（还有连接或权限不足）\n`);
         }
       }
-      process.stdout.write(`共删除 ${databasesToDrop.length} 个测试数据库\n`);
+      // 只数真正删掉的：旧版按「打算删」的数量报，跳过一条也照报全删。
+      process.stdout.write(`共删除 ${dropped} 个测试数据库\n`);
     }
 
     return 0;

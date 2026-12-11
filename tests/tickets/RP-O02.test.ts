@@ -568,7 +568,11 @@ describe("C 恢复后默认停派", () => {
     const out = await restore(join(backupRoot, "c1"), target);
     expect(out.status, out.stderr).toBe(0);
     expect(out.stderr).toContain("已冻结");
-    expect(out.stderr).toContain("DISPATCH_UNLOCK=1");
+    // 提示必须给一个真能跑的命令。旧提示是
+    // `DISPATCH_UNLOCK=1 restore $dir $target`，而 `cmd_restore` 强制要求目标
+    // 目录为空、目标库表数为 0 —— 照着敲一次必然报 target-not-empty。
+    expect(out.stderr).toContain(" unlock ");
+    expect(out.stderr).not.toContain("DISPATCH_UNLOCK=1");
 
     const pool = createPool({ connectionString: out.databaseUrl, max: 2 });
     try {
@@ -580,6 +584,38 @@ describe("C 恢复后默认停派", () => {
       // 告警、UI 都已经认识它。
       expect(health.rows[0]?.status).toBe("degraded");
       expect(health.rows[0]?.reason_code).toBe("PROBE_STALE");
+    } finally {
+      await pool.end();
+    }
+  }, 120_000);
+
+  it("offers an unlock command that actually runs on a restored target", async () => {
+    // 恢复后脚本会把实例压成 PROBE_STALE 并提示怎么放开。旧提示让人再跑一次
+    // `restore`，而 restore 要求目标为空 —— 必然失败。新的 `unlock` 子命令只做
+    // 解冻这一件事，可以直接对着已恢复的库执行。
+    const made = await backup("c-u");
+    expect(made.status).toBe(0);
+    const target = join(root, "target-u");
+    const out = await restore(join(backupRoot, "c-u"), target);
+    expect(out.status, out.stderr).toBe(0);
+
+    const pool = createPool({ connectionString: out.databaseUrl, max: 2 });
+    try {
+      const before = await pool.query<{ status: string; reason_code: string | null }>(
+        "SELECT status, reason_code FROM harness_instance_health WHERE instance_id = $1",
+        [INSTANCE],
+      );
+      expect(before.rows[0]?.reason_code).toBe("PROBE_STALE");
+
+      const unlocked = await call(RESTORE, ["unlock", out.databaseUrl], {});
+      expect(unlocked.status, unlocked.stderr).toBe(0);
+
+      const after = await pool.query<{ status: string; reason_code: string | null }>(
+        "SELECT status, reason_code FROM harness_instance_health WHERE instance_id = $1",
+        [INSTANCE],
+      );
+      expect(after.rows[0]?.status).toBe("unknown");
+      expect(after.rows[0]?.reason_code).toBeNull();
     } finally {
       await pool.end();
     }

@@ -264,8 +264,13 @@ manifest_artifacts() {
 # ---------------------------------------------------------------- 第 2 步：恢复数据库
 
 restore_database() {
-    local dir="$1" url="$2"
+    local dir="$1" url="$2" log_dir="${3:-$1}"
     local dump="$dir/database.dump"
+    # 日志写在**目标**目录，不是源备份目录。备份卷常常是只读挂载，往那里写
+    # 一份日志会让整个恢复在第 2 步就失败；而恢复日志本来就属于「这次恢复的
+    # 产物」，跟目标放在一起才对得上。
+    mkdir -p "$log_dir" 2>/dev/null || true
+    local target_db_log="$log_dir/.restore-db.log"
 
     [ -f "$dump" ] || fail "$EXIT_BACKUP" "not-a-backup" "备份里没有 database.dump"
 
@@ -286,8 +291,8 @@ restore_database() {
     # 「先删后建」语句——目标库已经确认是空的，留着它们只是多一种失败方式。
     if ! "$PG_RESTORE_BIN" --no-owner --no-privileges --no-comments \
         --exit-on-error --single-transaction -d "$url" "$dump" \
-        >"$dir/.restore-db.log" 2>&1; then
-        tail -n 8 "$dir/.restore-db.log" >&2 || true
+        >"$target_db_log" 2>&1; then
+        tail -n 8 "$target_db_log" >&2 || true
         fail "$EXIT_DATABASE" "database-restore-failed" "pg_restore 失败，目标库可能已有部分表；这份库不能再当空库用"
     fi
 }
@@ -498,6 +503,20 @@ SQL
 
 # ---------------------------------------------------------------- 入口
 
+# 只做「解冻派工」这一件事。
+#
+# 此前脚本提示运维用 `DISPATCH_UNLOCK=1 restore $dir $target` 来解冻，而
+# `cmd_restore` 强制要求目标目录为空、目标库表数为 0 —— 二次执行必然以
+# `target-not-empty` 退出。照着提示敲一次，得到的结论会是「解锁坏了」。
+cmd_unlock() {
+    local url="${1:-${DATABASE_URL:-}}"
+    if [ -z "$url" ]; then
+        fail "$EXIT_USAGE" "usage" "用法：$0 unlock DATABASE_URL"
+    fi
+    unlock_dispatch "$url"
+    printf 'dispatch: 已放开（实例回到 unknown，等下一次探测）\n' >&2
+}
+
 cmd_check() {
     local dir="${1:-}"
     [ -n "$dir" ] || fail "$EXIT_USAGE" "usage" "check 需要一个备份目录"
@@ -547,13 +566,9 @@ cmd_restore() {
     if [ "${SKIP_DATABASE:-0}" = "1" ]; then
         printf 'database: 跳过（SKIP_DATABASE=1）\n' >&2
     else
-        restore_database "$dir" "$DATABASE_URL"
+        restore_database "$dir" "$DATABASE_URL" "$target"
         printf 'database: 完成\n' >&2
 
-        # 恢复完立刻最后一次验哈希：pg_restore 报错为 0 不代表字节都对，
-        # 但制品哈希与库里的 artifacts 行必须对得上——这是「恢复后的数据库和
-        # 恢复后的字节指的是同一份东西」的唯一证据。
-        verify_restored_artifacts "$DATABASE_URL" "${ARTIFACT_ROOT:-$target/artifacts}" || true
     fi
 
     # 第 3 步：恢复制品。
@@ -561,6 +576,16 @@ cmd_restore() {
         printf 'artifacts: 跳过（SKIP_ARTIFACTS=1）\n' >&2
     else
         restore_artifacts "$dir" "$artifact_root" "$target"
+    fi
+
+    # 交叉校验必须在**制品也恢复完之后**做。此前它排在数据库恢复后面、
+    # 制品恢复前面，那时磁盘上还没有字节，每条都会报「缺失」；而那一次调用
+    # 又带着 `|| true`，于是「恢复后的库和恢复后的字节是不是同一份」这个
+    # 唯一证据从来没有被真正检查过。现在它是硬校验：失败就以非零退出。
+    if [ "${SKIP_DATABASE:-0}" != "1" ] && [ "${SKIP_ARTIFACTS:-0}" != "1" ]; then
+        verify_restored_artifacts "$DATABASE_URL" "$artifact_root" \
+            || fail "$EXIT_ARTIFACTS" "artifacts-mismatch" \
+                "恢复后的制品与数据库记录不一致；这份恢复不可引用"
     fi
 
     # 第 4 步：默认禁止领取。
@@ -577,8 +602,10 @@ cmd_restore() {
             unlock_dispatch "$DATABASE_URL"
             printf 'dispatch: 已按 DISPATCH_UNLOCK=1 放开（实例回到 unknown，等下一次探测）\n' >&2
         else
-            printf 'dispatch: 保持冻结。人工确认旧 run 之后再执行：\n' >&2
-            printf '  DISPATCH_UNLOCK=1 %s restore %s %s\n' "$0" "$dir" "$target" >&2
+            printf 'dispatch: 保持冻结。人工确认旧 run 之后执行：\n' >&2
+            # 不能再写 `restore $dir $target`：那会因为目标目录非空而必然失败，
+            # 运维照着敲一次就会以为「解锁坏了」。独立子命令只做解锁这一件事。
+            printf '  %s unlock %s\n' "$0" "$DATABASE_URL" >&2
             printf '  或直接用 psql 把 harness_instance_health.reason_code 从 PROBE_STALE 改掉\n' >&2
         fi
     fi
@@ -631,7 +658,9 @@ verify_restored_artifacts() {
 command="${1:-}"
 case "$command" in
     restore) shift; cmd_restore "$@" ;;
+    unlock) shift; cmd_unlock "$@" ;;
     check) shift; cmd_check "$@" ;;
     -h|--help) sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) fail "$EXIT_USAGE" "usage" "用法：$0 {restore BACKUP_DIR TARGET_DIR|check BACKUP_DIR}" ;;
+    *) fail "$EXIT_USAGE" "usage" \
+        "用法：$0 {restore BACKUP_DIR TARGET_DIR|unlock DATABASE_URL|check BACKUP_DIR}" ;;
 esac
