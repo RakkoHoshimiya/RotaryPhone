@@ -140,13 +140,18 @@ describe("RP-U03 stream url", () => {
     );
   });
 
-  it("carries the token in the query string, because EventSource cannot send headers", () => {
+  it("never puts the token in the query string", () => {
+    // 查询串会进代理访问日志、浏览器历史、Referer 和监控面板。EventSource
+    // 确实没法加请求头，但代价不能是「长期凭据在每个中间层留一份副本」——
+    // 同源 Cookie 才是这条路。
     const url = projectEventStreamUrl({
       projectId: "p-1",
       after: "3",
       getAccessToken: () => "tok-1",
     });
-    expect(url).toBe("/api/v1/projects/p-1/events?after=3&access_token=tok-1");
+    expect(url).toBe("/api/v1/projects/p-1/events?after=3");
+    expect(url).not.toContain("access_token");
+    expect(url).not.toContain("tok-1");
   });
 
   it("rejects a cursor that is not a non-negative integer", () => {
@@ -287,7 +292,10 @@ describe("RP-U03 cursor expiry", () => {
     // The cursor is dropped: reconnecting with the same pruned value would spin.
     expect(feed.lastCursor).toBeNull();
     expect(feed.lastResetReason).toBe("history-pruned");
-    expect(sources[0]!.closed).toBe(false);
+    // 旧连接必须被关掉：它带着已作废的游标，留着只会一直往同一个错误上重连。
+    // 新连接由 `reconnect()` 按退避重建（这里不再断言「立刻有第二条」，
+    // 那是退避策略的细节，不是本用例要守的契约）。
+    expect(sources[0]!.closed).toBe(true);
   });
 
   it("stops for good when the stream was closed because access was revoked", () => {

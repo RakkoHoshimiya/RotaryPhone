@@ -262,7 +262,17 @@ export function createLocalArtifactStore(options: LocalStoreOptions): ArtifactSt
           await write(buffer);
         }
       } catch (error) {
-        sink.destroy();
+        // 先等写入流真正关闭，再删文件。
+        //
+        // `destroy()` 是同步返回的：它只标记流、把关闭排进下一个 tick。
+        // 紧接着 `rm` 时，写描述符可能还开着 —— 在 Linux 上这通常还能删掉
+        // （unlink 对打开的文件有效），但「通常」不是保证：并发压力下残留的
+        // `.part` 会让「超限之后目录里什么都不留」这条断言偶发失败，而真正
+        // 的后果是磁盘上留下一份永远没人认领的半成品。
+        await new Promise<void>((resolve) => {
+          sink.once("close", () => resolve());
+          sink.destroy();
+        });
         await rm(absolutePath, { force: true });
         throw error;
       }

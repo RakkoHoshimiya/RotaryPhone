@@ -1,4 +1,4 @@
-import { useMemo, useRef, type KeyboardEvent } from "react";
+import { createContext, useContext, useMemo, useRef, type KeyboardEvent } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   NavLink,
@@ -39,6 +39,15 @@ export interface AppShellProps {
 }
 
 const ANONYMOUS: ShellSession = { status: "anonymous" };
+
+/**
+ * 会话放在 Context 里，而不是做成路由元素的 prop。
+ *
+ * 让它进 `useMemo` 的依赖，就等于「登录状态一变，整个 Router 重建」——
+ * 所有子页面的 `useState`、滚动位置、正在填的表单全部丢掉。宿主每次渲染
+ * 传一个新对象，这个代价就按每次渲染计。
+ */
+const SessionContext = createContext<ShellSession>(ANONYMOUS);
 
 /** Menu order is explicit where given, stable where not. */
 function menuItems(routes: ShellRoute[]): Array<{ path: string; label: string }> {
@@ -157,13 +166,8 @@ export function NotFoundPage() {
  * The screens themselves are injected as route objects, never imported here, so
  * one ticket can mount a single route without touching the shell.
  */
-function ShellLayout({
-  items,
-  session,
-}: {
-  items: Array<{ path: string; label: string }>;
-  session: ShellSession;
-}) {
+function ShellLayout({ items }: { items: Array<{ path: string; label: string }> }) {
+  const session = useContext(SessionContext);
   return (
     <div className="shell">
       <ShellStyles />
@@ -203,7 +207,7 @@ export function AppShell({ routes, initialEntries, queryClient, session = ANONYM
     const items = menuItems(routes);
     const routeTable: RouteObject[] = [
       {
-        element: <ShellLayout items={items} session={session} />,
+        element: <ShellLayout items={items} />,
         children: [...routes, { path: "*", element: <NotFoundPage /> }],
       },
     ];
@@ -212,11 +216,15 @@ export function AppShell({ routes, initialEntries, queryClient, session = ANONYM
         ? createBrowserRouter(routeTable)
         : createMemoryRouter(routeTable, { initialEntries });
     return { router, client: queryClient ?? defaultQueryClient(), items };
-  }, [routes, initialEntries, queryClient, session]);
+    // `session` 不在这里：它经由 Context 下发，变化时只更新徽标，不重建 Router。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routes, initialEntries, queryClient]);
 
   return (
     <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
+      <SessionContext.Provider value={session}>
+        <RouterProvider router={router} />
+      </SessionContext.Provider>
     </QueryClientProvider>
   );
 }

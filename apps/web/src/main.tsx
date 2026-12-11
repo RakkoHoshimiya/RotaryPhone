@@ -16,8 +16,8 @@
  *      要让人还能读到"出错了"并且回到项目概况。
  */
 
-import { StrictMode } from "react";
-import type { ReactElement } from "react";
+import { Component, StrictMode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createBrowserRouter } from "react-router-dom";
@@ -88,6 +88,27 @@ export function readBootstrap(attributes: {
 /* 配置缺失页                                                          */
 /* ================================================================== */
 
+/**
+ * 登录地址可以是站内路径，也可以指向 OIDC 提供方的 http(s) 地址，但**不能**
+ * 是 `javascript:`、`data:` 这类可执行的协议。
+ *
+ * 这个值来自宿主页面的 `data-sign-in-url`，此前直接进了 `<a href>`：一个配置
+ * 错误（或一次注入）就是点击即执行的 XSS，顺手还能做到开放重定向。
+ */
+export function safeSignInHref(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (value === "" || value.length > 2_000) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  if (value.includes("\\")) return null;
+  // 站内绝对路径；`//evil.example` 是协议相对地址，属于另一个站点。
+  if (value.startsWith("/")) return value.startsWith("//") ? null : value;
+  // 绝对 http(s) 地址。其余协议（javascript:、data:、vbscript:…）一律拒绝。
+  if (/^https?:\/\//i.test(value)) return value;
+  return null;
+}
+
 function ConfigurationNotice({ message, signInUrl }: { message: string; signInUrl?: string | null }): ReactElement {
   return (
     <main className="wiring-notice" data-testid="bootstrap-error" role="alert">
@@ -96,11 +117,17 @@ function ConfigurationNotice({ message, signInUrl }: { message: string; signInUr
       <p>
         页面需要宿主告诉它"当前是哪个项目、我在这里是什么角色"。这不是登录问题，所以重新登录不会修好它。
       </p>
-      {signInUrl === null || signInUrl === undefined ? null : (
-        <p>
-          <a href={signInUrl}>去登录</a>
-        </p>
-      )}
+      {(() => {
+        const href = safeSignInHref(signInUrl);
+        // 校验不过就不渲染这个链接：宁可少一个入口，也不能把不可信的字符串
+        // 变成可点击的 `javascript:`。
+        if (href === null) return null;
+        return (
+          <p>
+            <a href={href}>去登录</a>
+          </p>
+        );
+      })()}
     </main>
   );
 }
@@ -123,6 +150,33 @@ function RenderFailure({ projectId, error }: { projectId: string; error: unknown
       </p>
     </main>
   );
+}
+
+/**
+ * 真正的渲染期错误边界。
+ *
+ * `mountApp` 下面的 `try/catch` 只包住「构造 React 元素树」这一步 —— 那一步
+ * 不会执行任何组件函数。真正的渲染异常发生在之后，`try/catch` 抓不到，结果是
+ * 整站白屏：一个页面里的 `normalize*` 抛错，用户看到的是空白文档。
+ */
+export class RenderBoundary extends Component<{ projectId: string; children: ReactNode }, { error: unknown }> {
+  override state: { error: unknown } = { error: null };
+
+  static getDerivedStateFromError(error: unknown): { error: unknown } {
+    return { error };
+  }
+
+  override componentDidCatch(error: unknown): void {
+    // 交回浏览器控制台一份，页面上的提示不能替代日志。
+    console.error("页面渲染失败", error);
+  }
+
+  override render(): ReactNode {
+    if (this.state.error !== null) {
+      return <RenderFailure projectId={this.props.projectId} error={this.state.error} />;
+    }
+    return this.props.children;
+  }
 }
 
 /* ================================================================== */
@@ -164,12 +218,19 @@ export function createApp({
   bootstrap,
   routes,
   queryClient,
+  getAccessToken,
 }: {
   bootstrap: BootstrapOptions;
   routes?: readonly ShellRoute[];
   queryClient?: QueryClient;
+  /** 取令牌；不给就是匿名请求。宿主通过它注入凭据，而不是塞进 DOM。 */
+  getAccessToken?: () => string | null | undefined;
 }): { element: ReactElement; queryClient: QueryClient } {
-  const table = routes ?? buildRoutesFrom(bootstrap);
+  // 这里必须把 `getAccessToken` 传下去。此前它被静默丢掉，于是生产环境下
+  // 每一个 API 请求都不带 `Authorization` —— 页面能渲染，数据全是 401。
+  const table =
+    routes ??
+    buildRoutesFrom(bootstrap, getAccessToken === undefined ? {} : { getAccessToken });
   const client =
     queryClient ??
     new QueryClient({
@@ -188,7 +249,15 @@ export function createApp({
     element: (
       <StrictMode>
         <QueryClientProvider client={client}>
-          <AppShell routes={[...table]} session={sessionOf(bootstrap)} />
+          {/*
+            `queryClient` 必须传下去。`AppShell` 在拿不到它时会自己造一个
+            （retry: 1 / staleTime: 30s），于是外层这个 `client` 被内层完全遮蔽：
+            宿主注入的缓存配置和 `invalidateQueries` 全部失效，而且没人察觉 ——
+            页面照样能跑，只是缓存行为不是配置的那个。
+          */}
+          <RenderBoundary projectId={bootstrap.projectId}>
+            <AppShell routes={[...table]} session={sessionOf(bootstrap)} queryClient={client} />
+          </RenderBoundary>
         </QueryClientProvider>
       </StrictMode>
     ),
@@ -210,10 +279,19 @@ export function mountApp(options: MountOptions = {}): { unmount: () => void; que
   } catch (cause) {
     const error = cause instanceof BootstrapError ? cause : null;
     const root = createRoot(target);
+    // 登录入口要从 `data-*` 里单独读。`readBootstrap` 抛出时 `options.bootstrap`
+    // 根本不存在，所以原来那句 `options.bootstrap?.signInUrl` 永远是 undefined ——
+    // 即使宿主在 DOM 上写了 `data-sign-in-url`，这页也永远不会给出登录链接。
+    const fallbackSignIn = (() => {
+      const fromBootstrap = options.bootstrap?.signInUrl ?? null;
+      if (fromBootstrap !== null) return fromBootstrap;
+      const attributes = options.attributes ?? targetAttributes();
+      return (attributes.get("data-sign-in-url") ?? "").trim() || null;
+    })();
     root.render(
       <ConfigurationNotice
         message={error === null ? String(cause) : error.message}
-        {...(options.bootstrap?.signInUrl === undefined ? {} : { signInUrl: options.bootstrap.signInUrl })}
+        {...(fallbackSignIn === null ? {} : { signInUrl: fallbackSignIn })}
       />,
     );
     return { unmount: () => root.unmount(), queryClient: new QueryClient() };
@@ -225,6 +303,7 @@ export function mountApp(options: MountOptions = {}): { unmount: () => void; que
       bootstrap,
       ...(options.routes === undefined ? {} : { routes: options.routes }),
       ...(options.queryClient === undefined ? {} : { queryClient: options.queryClient }),
+      ...(options.getAccessToken === undefined ? {} : { getAccessToken: options.getAccessToken }),
     });
   } catch (cause) {
     const root = createRoot(target);

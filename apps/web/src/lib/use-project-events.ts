@@ -138,8 +138,13 @@ export function projectEventStreamUrl(options: {
   const params = new URLSearchParams();
   const after = options.after == null ? null : parseCursor(options.after);
   if (after !== null && after !== "0") params.set("after", after);
-  const token = options.getAccessToken?.();
-  if (typeof token === "string" && token !== "") params.set("access_token", token);
+  // 令牌**不进 URL**。
+  //
+  // 查询串会落到代理访问日志、浏览器历史、Referer 与监控面板里，而 EventSource
+  // 没法自定义请求头 —— 所以凭据只能走同源 Cookie（`withCredentials`），
+  // 由服务端在会话里取身份。把 `access_token` 挂在这里，等于让长期凭据在
+  // 每一个中间层留一份副本。
+  void options.getAccessToken;
   const query = params.toString();
   const path = `${base}/projects/${encodeURIComponent(options.projectId)}/events`;
   return query === "" ? path : `${path}?${query}`;
@@ -322,13 +327,19 @@ export class ProjectEventFeed {
     // hands back a new watermark; reconnecting with the same cursor would loop.
     const reason = typeof detail.reason === "string" ? detail.reason : "unknown";
     this.cursor = null;
+    // 先记原因再通知：`invalidate` 一返回，订阅方就会去读
+    // `lastResetReason`，此时它必须已经是这一次的值。原来顺序反了，
+    // 读者拿到的是上一次的（首次是 null）。
+    this.lastResetReason = reason;
     this.options.invalidate({
       projectId: this.projectId,
       reason: "reset",
       event: null,
       cursor: null,
     });
-    this.lastResetReason = reason;
+    // 旧连接带着作废的游标，留着它只会一直重连到同一个错误上。走正常的
+    // 重连路径：断开、按退避重新连一次（这次游标是空的，服务端会从水位重新发）。
+    this.reconnect();
   }
 
   /** The last `resetRequired` reason, for diagnostics in the UI. */
