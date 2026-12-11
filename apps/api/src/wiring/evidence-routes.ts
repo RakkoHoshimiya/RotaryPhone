@@ -454,6 +454,18 @@ async function readReportRevisions(
   });
 }
 
+/**
+ * 去掉只在模块内部有意义的字段。
+ *
+ * 现在只有 `storageKey` 一个，但把它做成显式投影而不是「记得别返回那个字段」：
+ * 后者每加一个读接口就要重新想一次。
+ */
+function publicArtifact<T extends { storageKey?: unknown }>(record: T): Omit<T, "storageKey"> {
+  const { storageKey: _omitted, ...rest } = record;
+  void _omitted;
+  return rest;
+}
+
 function textOr(value: unknown, fallback: string): string {
   return typeof value === "string" && value !== "" ? value : fallback;
 }
@@ -562,7 +574,10 @@ export function buildEvidenceRoutes(services: EvidenceRouteServices): ProjectRou
           state: queryValue(request, "state") as never,
           limit: queryNumber(request, "limit"),
         });
-        return { artifacts };
+        // 对外的制品记录不含内部存储键。那是受控存储里的布局信息，
+        // `download.ts` 一开头就写明「HTTP 层拿到这个对象就够了」；把键送出去
+        // 会把内部命名规则变成可利用的线索。
+        return { artifacts: artifacts.map(publicArtifact) };
       },
     },
     {
@@ -571,7 +586,9 @@ export function buildEvidenceRoutes(services: EvidenceRouteServices): ProjectRou
       purpose: "单个制品的台账信息（不含字节）",
       handler: async (request) => {
         const principal = requirePrincipal(request);
-        return readArtifact(deps, principal, projectId(request), pathOf(request, "artifactId"));
+        return publicArtifact(
+          await readArtifact(deps, principal, projectId(request), pathOf(request, "artifactId")),
+        );
       },
     },
     {
