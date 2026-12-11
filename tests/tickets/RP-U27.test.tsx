@@ -186,34 +186,46 @@ describe("vocabulary", () => {
 /* ------------------------------------------------------------------ */
 
 describe("links carry their filter", () => {
+  // 项目内页面全部注册在 `/projects/{projectId}/…` 之下。无前缀的
+  // `/milestones`、`/work-orders?…`、`/schedule?…`、`/documents?…` 在整张路由表里
+  // 都不存在 —— 点下去只会落到 NotFoundPage。概况页有五块磁贴，其中四块曾是死链，
+  // 而它们恰好是「从数字跳到明细」的唯一入口。
+  const PROJECT = "p-1";
+  const base = `/projects/${PROJECT}`;
+
   it("sends blocked work to the board with a states filter", () => {
-    expect(blockedHref()).toBe("/work-orders?states=blocked,failed");
+    expect(blockedHref(PROJECT)).toBe(`${base}/work-orders?states=blocked,failed`);
   });
 
   it("sends unscheduled work to the unplaced focus", () => {
-    expect(unscheduledHref()).toBe("/schedule?focus=unplaced");
+    expect(unscheduledHref(PROJECT)).toBe(`${base}/schedule?focus=unplaced`);
   });
 
   it("sends missing estimates to the missing-estimate focus", () => {
-    expect(missingEstimateHref()).toBe("/schedule?focus=missing-estimate");
+    expect(missingEstimateHref(PROJECT)).toBe(`${base}/schedule?focus=missing-estimate`);
   });
 
-  it("sends review work to the review filter", () => {
-    expect(awaitingReviewHref()).toBe("/documents?status=in_review");
+  it("sends review work to a page that exists", () => {
+    // 没有全局文档页；待审阅的修订落在功能列表里。
+    expect(awaitingReviewHref(PROJECT)).toBe(`${base}/features`);
   });
 
-  it("sends milestones to the milestone list", () => {
-    expect(milestonesHref()).toBe("/milestones");
+  it("sends milestones to a page that exists", () => {
+    // 里程碑没有独立页面，它们是功能列表的一部分。
+    expect(milestonesHref(PROJECT)).toBe(`${base}/features`);
   });
 
-  it("gives each tile the href its number belongs to", () => {
-    const tiles = overviewTiles(snapshot());
+  it("gives each tile the href its number belongs to, always under the project", () => {
+    const tiles = overviewTiles(snapshot(), PROJECT);
     const byKey = new Map(tiles.map((tile) => [tile.key, tile.href]));
-    expect(byKey.get("blocked")).toBe(blockedHref());
-    expect(byKey.get("unscheduled")).toBe(unscheduledHref());
-    expect(byKey.get("missingEstimate")).toBe(missingEstimateHref());
-    expect(byKey.get("awaitingReview")).toBe(awaitingReviewHref());
-    expect(byKey.get("milestones")).toBe(milestonesHref());
+    expect(byKey.get("blocked")).toBe(blockedHref(PROJECT));
+    expect(byKey.get("unscheduled")).toBe(unscheduledHref(PROJECT));
+    expect(byKey.get("missingEstimate")).toBe(missingEstimateHref(PROJECT));
+    expect(byKey.get("awaitingReview")).toBe(awaitingReviewHref(PROJECT));
+    // 每一条都必须带项目前缀：这是「点得到」的唯一判据。
+    for (const tile of tiles) {
+      expect(tile.href.startsWith(base), `${tile.key}: ${tile.href}`).toBe(true);
+    }
   });
 
   it("keeps the tiles in a fixed order so a number can be found twice", () => {
@@ -617,8 +629,16 @@ describe("the screen", () => {
   it("links each tile to its filtered target", async () => {
     show(<ProjectOverview projectId={PROJECT_ID} loader={loaderReturning(snapshot())} />);
     await waitFor(() => expect(screen.getByTestId("overview-link-blocked")).toBeInTheDocument());
-    expect(screen.getByTestId("overview-link-blocked")).toHaveAttribute("href", blockedHref());
-    expect(screen.getByTestId("overview-link-unscheduled")).toHaveAttribute("href", unscheduledHref());
+    // 组件渲染出来的 href 必须带项目前缀，否则点击会落到 NotFoundPage。
+    const base = `/projects/${PROJECT_ID}`;
+    expect(screen.getByTestId("overview-link-blocked")).toHaveAttribute(
+      "href",
+      `${base}/work-orders?states=blocked,failed`,
+    );
+    expect(screen.getByTestId("overview-link-unscheduled")).toHaveAttribute(
+      "href",
+      `${base}/schedule?focus=unplaced`,
+    );
   });
 
   it("offers a retry only when the picture is incomplete", async () => {

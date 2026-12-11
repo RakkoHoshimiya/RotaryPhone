@@ -34,6 +34,11 @@ import {
   toDisplayMessage,
 } from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
+import {
+  projectBoardPath,
+  projectFeatureListPath,
+  projectSchedulePath,
+} from "../lib/project-paths.ts";
 
 /* ================================================================== */
 /* Vocabulary                                                           */
@@ -108,33 +113,50 @@ export interface OverviewHref {
 /* Where each number leads                                              */
 /* ================================================================== */
 
-export function milestonesHref(): string {
-  return "/milestones";
+/*
+ * 这些链接都必须带项目前缀。
+ *
+ * 项目内页面全部注册在 `/projects/{projectId}/…` 之下（见 `wiring/project-pages.tsx`），
+ * 而无前缀的 `/milestones`、`/work-orders?…`、`/schedule?…`、`/documents?…`
+ * 在整张路由表里根本不存在 —— 点下去只会落到 `NotFoundPage`。概况页这一屏
+ * 有五块统计磁贴，其中四块是死链，而它们恰好是「从数字跳到明细」的唯一入口。
+ *
+ * 参数化 `projectId` 而不是让调用方自己拼：前缀的拼法只有一处定义
+ * （`projectBasePath`），散落到各个页面就会再次分叉。
+ */
+
+/** 里程碑没有独立页面；它们是功能列表的一部分，跳过去看。 */
+export function milestonesHref(projectId: string): string {
+  return projectFeatureListPath(projectId);
 }
 
-export function blockedHref(): string {
+export function blockedHref(projectId: string): string {
   // `states` is the comma list the board already understands.
-  return `/work-orders?states=${BLOCKED_STATES.join(",")}`;
+  return `${projectBoardPath(projectId)}?states=${BLOCKED_STATES.join(",")}`;
 }
 
-export function unscheduledHref(): string {
-  return "/schedule?focus=unplaced";
+export function unscheduledHref(projectId: string): string {
+  return `${projectSchedulePath(projectId)}?focus=unplaced`;
 }
 
-export function missingEstimateHref(): string {
-  return "/schedule?focus=missing-estimate";
+export function missingEstimateHref(projectId: string): string {
+  return `${projectSchedulePath(projectId)}?focus=missing-estimate`;
 }
 
-export function awaitingReviewHref(): string {
-  return "/documents?status=in_review";
+/** 待审阅的都是文档修订，落在功能详情里的文档区块；没有全局文档页。 */
+export function awaitingReviewHref(projectId: string): string {
+  return projectFeatureListPath(projectId);
 }
 
-export function overviewHref(source: "milestones" | "blocked" | "unscheduled" | "missingEstimate" | "awaitingReview"): string {
-  if (source === "milestones") return milestonesHref();
-  if (source === "blocked") return blockedHref();
-  if (source === "unscheduled") return unscheduledHref();
-  if (source === "missingEstimate") return missingEstimateHref();
-  return awaitingReviewHref();
+export function overviewHref(
+  source: "milestones" | "blocked" | "unscheduled" | "missingEstimate" | "awaitingReview",
+  projectId: string,
+): string {
+  if (source === "milestones") return milestonesHref(projectId);
+  if (source === "blocked") return blockedHref(projectId);
+  if (source === "unscheduled") return unscheduledHref(projectId);
+  if (source === "missingEstimate") return missingEstimateHref(projectId);
+  return awaitingReviewHref(projectId);
 }
 
 /* ================================================================== */
@@ -156,13 +178,13 @@ export interface OverviewTile {
  * The order is fixed rather than sorted by size: a number that moves around the
  * page is a number nobody can find twice.
  */
-export function overviewTiles(snapshot: OverviewSnapshot): OverviewTile[] {
+export function overviewTiles(snapshot: OverviewSnapshot, projectId = ""): OverviewTile[] {
   return [
     {
       key: "milestones",
       title: "里程碑",
       count: snapshot.milestones,
-      href: milestonesHref(),
+      href: milestonesHref(projectId),
       explanation:
         snapshot.nextMilestone === null
           ? "还没有设过目标日期的里程碑"
@@ -172,28 +194,28 @@ export function overviewTiles(snapshot: OverviewSnapshot): OverviewTile[] {
       key: "blocked",
       title: "阻塞的工单",
       count: snapshot.blocked,
-      href: blockedHref(),
+      href: blockedHref(projectId),
       explanation: "处于阻塞或失败的工单，需要人处理才能继续",
     },
     {
       key: "unscheduled",
       title: "未排期",
       count: snapshot.unscheduled,
-      href: unscheduledHref(),
+      href: unscheduledHref(projectId),
       explanation: "计划没能给出日期：可能是容量、资源或前置问题",
     },
     {
       key: "missingEstimate",
       title: "缺估算",
       count: snapshot.missingEstimate,
-      href: missingEstimateHref(),
+      href: missingEstimateHref(projectId),
       explanation: "没有人估过工时，这些工单进不了任何计划",
     },
     {
       key: "awaitingReview",
       title: "待审核",
       count: snapshot.awaitingReview,
-      href: awaitingReviewHref(),
+      href: awaitingReviewHref(projectId),
       explanation: "已提交评审、还没有结论的文档修订",
     },
   ];
@@ -582,7 +604,7 @@ export function ProjectOverview(props: ProjectOverviewProps): ReactElement {
 
   const snapshot = query.data;
   const summary = overviewSummary(snapshot);
-  const tiles = overviewTiles(snapshot);
+  const tiles = overviewTiles(snapshot, props.projectId);
 
   return (
     <section className="project-overview" data-testid="project-overview">

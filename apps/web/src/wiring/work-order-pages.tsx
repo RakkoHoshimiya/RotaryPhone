@@ -709,6 +709,21 @@ export function retryFactsOf(order: WorkOrderDetail, run: RunRecord | null): Ret
             state: run.state,
             attempt: run.attempt,
             ...(run.reconcileState === null ? {} : { reconcileState: run.reconcileState as "held" | "lost" }),
+            // `exitConfirmed` 必须传，否则 `retryPreconditions` 读到的是 undefined，
+            // 而它的条件是 `run.exitConfirmed !== true` —— 于是**每一条**没被取消
+            // 的失败/受阻工单都永远卡在 `exit-unconfirmed`：按钮可见，点了报错，
+            // 生产环境下重试功能整个不可用。
+            //
+            // 判据用后端已经回来的两个字段，不新造 API：
+            //   * `reconcileState === 'held'`：对账明确说「退出未证实」，这是最强的
+            //     反证，必须挡；
+            //   * `state === 'lost'`：租约过期且退出未证实，同样挡；
+            //   * 其余已结束的 run 都带受信退出证明（`confirmStop` 只在那之后才
+            //     把它推到 finished/canceled）。
+            exitConfirmed:
+              run.reconcileState !== "held" &&
+              run.reconcileState !== "lost" &&
+              run.state !== "lost",
           },
   };
 }

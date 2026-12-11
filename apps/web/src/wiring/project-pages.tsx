@@ -130,34 +130,31 @@ export function roleCan(role: ProjectRole, permission: WiredPermission): boolean
 /* 路径                                                                */
 /* ================================================================== */
 
-export function projectBasePath(projectId: string): string {
-  return `/projects/${encodeURIComponent(projectId)}`;
-}
-export function projectOverviewPath(projectId: string): string {
-  return `${projectBasePath(projectId)}/overview`;
-}
-export function projectFeatureListPath(projectId: string): string {
-  return `${projectBasePath(projectId)}/features`;
-}
-export function projectFeaturePath(projectId: string, featureId: string): string {
-  return `${projectFeatureListPath(projectId)}/${encodeURIComponent(featureId)}`;
-}
-export function projectSchedulePath(projectId: string): string {
-  return `${projectBasePath(projectId)}/schedule`;
-}
-export function projectBoardPath(projectId: string): string {
-  return `${projectBasePath(projectId)}/work-orders`;
-}
-export function projectWorkOrderPath(projectId: string, workOrderId: string): string {
-  return `${projectBoardPath(projectId)}/${encodeURIComponent(workOrderId)}`;
-}
-export function projectAcceptancePath(projectId: string, featureId: string): string {
-  return `${projectFeaturePath(projectId, featureId)}/acceptance`;
-}
-export function projectDocumentPath(projectId: string, documentId: string, revision?: number): string {
-  const base = `${projectBasePath(projectId)}/documents/${encodeURIComponent(documentId)}`;
-  return revision === undefined ? base : `${base}?rev=${revision}`;
-}
+// 路径构造搬到了 `lib/project-paths.ts`（页面也要用它，而它们不该反向依赖
+// 接线模块）。这里既导入（本模块自己要用）也再导出（既有导入路径继续有效）。
+import {
+  projectAcceptancePath,
+  projectBasePath,
+  projectBoardPath,
+  projectDocumentPath,
+  projectFeatureListPath,
+  projectFeaturePath,
+  projectOverviewPath,
+  projectSchedulePath,
+  projectWorkOrderPath,
+} from "../lib/project-paths.ts";
+
+export {
+  projectAcceptancePath,
+  projectBasePath,
+  projectBoardPath,
+  projectDocumentPath,
+  projectFeatureListPath,
+  projectFeaturePath,
+  projectOverviewPath,
+  projectSchedulePath,
+  projectWorkOrderPath,
+} from "../lib/project-paths.ts";
 
 /* ================================================================== */
 /* 实现证据（RP-D09 的读数）                                            */
@@ -623,7 +620,12 @@ function IntegrationSlot({
   }
 
   const latest = rows[0] as IntegrationIntentRecord;
-  const unsettled = rows.find((row) => row.state === "unknown" || row.state === "pending");
+  // `conflict` 也是「还没落定」：目标分支被别的提交推走了，需要人来裁决。
+  // 漏掉它的话，冲突发生时 `<IntegrationAction>` 根本不渲染，用户没有任何入口
+  // 去处理 —— 界面上只会看到一条 state=conflict 的记录，然后什么也做不了。
+  const unsettled = rows.find(
+    (row) => row.state === "unknown" || row.state === "pending" || row.state === "conflict",
+  );
 
   return (
     <section aria-label="集成记录" data-testid="wiring-integrations">

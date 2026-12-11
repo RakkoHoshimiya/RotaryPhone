@@ -620,6 +620,35 @@ describe("RP-I09 纯函数与整表", () => {
     expect(facts.run?.reconcileState).toBe("lost");
   });
 
+  it("重试事实带上退出确认，否则失败工单永远重试不了", () => {
+    // `retryPreconditions` 的条件是 `run.exitConfirmed !== true`。装配层不传这个
+    // 字段时它是 undefined，于是**每一条**没被取消的失败/受阻工单都卡在
+    // `exit-unconfirmed`：按钮可见、点了报错，重试功能整个不可用。
+    const failedOrder = {
+      workOrderId: AGENT_ORDER,
+      key: "WO-021",
+      state: "failed",
+      version: 4,
+      mode: "agent",
+    } as never;
+
+    // 正常结束的运行：退出已被证实，应当可重试。
+    const confirmed = retryFactsOf(failedOrder, run({ runId: "r-a", state: "finished" }));
+    expect(confirmed.run?.exitConfirmed).toBe(true);
+
+    // 对账明确 held / lost：退出未证实，必须挡住。
+    for (const reconcileState of ["held", "lost"]) {
+      const unconfirmed = retryFactsOf(
+        failedOrder,
+        run({ runId: "r-b", state: "finished", reconcileState }),
+      );
+      expect(unconfirmed.run?.exitConfirmed, reconcileState).toBe(false);
+    }
+    // 运行自身状态是 lost，同样挡住。
+    const lost = retryFactsOf(failedOrder, run({ runId: "r-c", state: "lost" }));
+    expect(lost.run?.exitConfirmed).toBe(false);
+  });
+
   it("mergeRoutes 对重复路径当场抛错，而不是让后来者安静失效", () => {
     const a = [{ path: "/x" }];
     const b = [{ path: "/x/" }];
