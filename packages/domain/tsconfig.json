@@ -1,7 +1,13 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "noEmit": true
+    "noEmit": true,
+    // 浏览器与 Node 共用的纯逻辑包：不继承根配置的 `DOM` lib 与 `node` /
+    // `vitest` 类型。根配置为了 vitest 与 React 测试必须带上它们，但这两样
+    // 一旦漏进这里，`Buffer`、`process`、`window` 就能编译通过 —— 直到在另
+    // 一端运行时才炸。
+    "lib": ["ES2023"],
+    "types": []
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts"]
 }

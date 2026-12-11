@@ -218,18 +218,34 @@ export function assertAcyclic(edges: readonly DependencyEdge[]): void {
   }
 }
 
-/** Transitive prerequisites of an order, nearest first, cycle-safe. */
+/**
+ * Transitive prerequisites of an order, nearest first, cycle-safe.
+ *
+ * 邻接表在循环外建一次。`prerequisitesOf` 每次调用都会 `normaliseEdges`
+ * （含排序），而这里是逐节点 BFS —— 放在循环里就是 `O(V · E log E)`，一张
+ * 稍大的依赖图会明显变慢。边集在本次调用内不变，建一次就够。
+ *
+ * `seen` **不**预置 `orderId`：含环时把起点本身也列进结果，是这个函数的
+ * 既定语义（`RP-W03` 的「stays cycle-safe in the transitive walk」把
+ * `["b", "a"]` 写成了预期）。改掉它会静默改变对外行为。
+ */
 export function transitivePrerequisites(edges: readonly DependencyEdge[], orderId: string): string[] {
-  const normalised = normaliseEdges(edges);
+  const adjacency = new Map<string, string[]>();
+  for (const edge of normaliseEdges(edges)) {
+    const list = adjacency.get(edge.orderId) ?? [];
+    list.push(edge.dependsOnId);
+    adjacency.set(edge.orderId, list);
+  }
+
   const seen = new Set<string>();
-  const queue = prerequisitesOf(normalised, orderId);
+  const queue = [...(adjacency.get(orderId) ?? [])];
   const result: string[] = [];
   while (queue.length > 0) {
     const current = queue.shift() as string;
     if (seen.has(current)) continue;
     seen.add(current);
     result.push(current);
-    queue.push(...prerequisitesOf(normalised, current));
+    queue.push(...(adjacency.get(current) ?? []));
   }
   return result;
 }

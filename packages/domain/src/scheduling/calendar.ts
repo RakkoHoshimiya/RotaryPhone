@@ -526,13 +526,28 @@ export function expandWorkWeek(calendar: WorkingCalendar): Map<Weekday, ClockInt
  * express.
  */
 export function dayIntervals(calendar: WorkingCalendar, date: string): readonly ClockInterval[] {
+  return dayIntervalsWith(calendar, date, null);
+}
+
+/**
+ * `dayIntervals` 的实现，可以接收一份**已经展开好的**周表。
+ *
+ * `expandWorkWeek` 每次都会 `assertCalendar` 并重新合并整周规则。逐天扫描
+ * 180 天时那就是 180 次完整校验与合并 —— 而日历在扫描期间不会变。传 `null`
+ * 表示「自己展开」，公开入口的行为因此保持不变。
+ */
+function dayIntervalsWith(
+  calendar: WorkingCalendar,
+  date: string,
+  preExpanded: Map<Weekday, ClockInterval[]> | null,
+): readonly ClockInterval[] {
   const exception = (calendar.exceptions ?? []).find((entry) => entry.date === date);
   if (exception) {
     return exception.kind === "holiday"
       ? []
       : mergeClockIntervals(exception.intervals, `exceptions.${date}`);
   }
-  const week = expandWorkWeek(calendar);
+  const week = preExpanded ?? expandWorkWeek(calendar);
   return week.get(weekdayOf(date)) ?? [];
 }
 
@@ -582,8 +597,11 @@ export function workingIntervals(
   const firstDate = addDays(localDateOf(from, zone), -1);
   const lastDate = addDays(localDateOf(to, zone), 1);
 
+  // 周表展开一次，循环里复用：日历在本次扫描期间不会变。
+  const week = expandWorkWeek(calendar);
+
   for (let date = firstDate; daysBetween(date, lastDate) >= 0; date = addDays(date, 1)) {
-    const windows = dayIntervals(calendar, date);
+    const windows = dayIntervalsWith(calendar, date, week);
     if (windows.length === 0) continue;
     let consumed = 0;
     for (const window of windows) {
