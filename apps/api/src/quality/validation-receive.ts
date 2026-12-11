@@ -1127,19 +1127,26 @@ export async function recordValidation(
         return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
       });
 
-    for (const [position, entry] of sorted.entries()) {
+    // 一条 `UNNEST` 代替逐条 INSERT。
+    //
+    // 原来是 `MAX_ASSERTIONS`（500）次串行 INSERT，而整段都在项目行锁之内 ——
+    // 峰值时这会长时间占着锁，其它写路径只能排队。数据量本身就是个数组，
+    // 分列展开一次写入是最直白的形状。
+    if (sorted.length > 0) {
       await client.query(
         `INSERT INTO run_validation_assertions
            (id, project_id, validation_id, assertion_id, outcome, detail, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         SELECT * FROM unnest(
+           $1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::int[]
+         )`,
         [
-          newId(),
-          run.project_id,
-          validationId,
-          entry.id,
-          entry.outcome,
-          entry.detail ?? null,
-          position,
+          sorted.map(() => newId()),
+          sorted.map(() => run.project_id),
+          sorted.map(() => validationId),
+          sorted.map((entry) => entry.id),
+          sorted.map((entry) => entry.outcome),
+          sorted.map((entry) => entry.detail ?? null),
+          sorted.map((_entry, position) => position),
         ],
       );
     }

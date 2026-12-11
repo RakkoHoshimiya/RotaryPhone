@@ -785,18 +785,40 @@ export async function listPublishedPackages(
 
   const pageRows = result.rows.slice(0, limit);
   const hasMore = result.rows.length > limit;
-  const summaries: DispatchPackageSummary[] = [];
-  for (const row of pageRows) {
-    verifyStoredSnapshot({ snapshot: row.snapshot, sha256: row.sha256 });
-    const counts = await deps.pool.query<{ order_count: number; ready_count: number }>(
-      `SELECT COUNT(*)::int AS order_count,
+  // 一条聚合查询代替每包一次 COUNT。
+  //
+  // 原来是 `for (const row of pageRows)` 里逐个 `SELECT COUNT(*)`：一页最多
+  // 100 个包，就是 100 次往返，而它只是给每个包填两个数字。包的 id 本来就在
+  // 手里，把所有 id 一起送进去分组一次就够了。
+  const packageIds = pageRows.map((row) => row.package_id);
+  const countedByPackage = new Map<string, { order_count: number; ready_count: number }>();
+  if (packageIds.length > 0) {
+    const counts = await deps.pool.query<{
+      package_id: string;
+      order_count: number;
+      ready_count: number;
+    }>(
+      `SELECT ti.package_id,
+              COUNT(*)::int AS order_count,
               COUNT(*) FILTER (WHERE w.state = 'ready')::int AS ready_count
          FROM task_package_items ti
          JOIN work_orders w ON w.project_id = ti.project_id AND w.id = ti.work_order_id
-        WHERE ti.project_id = $1 AND ti.package_id = $2`,
-      [projectId, row.package_id],
+        WHERE ti.project_id = $1 AND ti.package_id = ANY($2::uuid[])
+        GROUP BY ti.package_id`,
+      [projectId, packageIds],
     );
-    const counted = counts.rows[0];
+    for (const row of counts.rows) {
+      countedByPackage.set(row.package_id, {
+        order_count: row.order_count,
+        ready_count: row.ready_count,
+      });
+    }
+  }
+
+  const summaries: DispatchPackageSummary[] = [];
+  for (const row of pageRows) {
+    verifyStoredSnapshot({ snapshot: row.snapshot, sha256: row.sha256 });
+    const counted = countedByPackage.get(row.package_id);
     const blockers = packageLevelBlockers(row);
     summaries.push({
       packageId: row.package_id,

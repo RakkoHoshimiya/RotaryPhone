@@ -624,39 +624,48 @@ export async function reportRunEvents(
       replayed += 1;
     }
 
+    // 一条 `INSERT ... SELECT ... ON CONFLICT DO NOTHING` 代替逐条插入。
+    //
+    // 原来每个事件一次往返，一批最多 200 条，且整段在项目行锁之内。改成批量之后
+    // 仍然保留「并发下另一个事务抢先写了同一序号」的语义：`DO NOTHING` 不返回
+    // 那几行，用「返回了几行」与「送进去几行」的差就能算出回放数。
     const written: RecordedActivity[] = [];
-    for (const { row } of fresh) {
+    if (fresh.length > 0) {
       const inserted = await client.query<EventRow>(
         `INSERT INTO run_events
                 (id, project_id, run_id, work_order_id, attempt, instance_id, source_seq,
                  kind, tool, text, native_type, observed_at, recorded_at, worker_id, batch_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::bigint, $8, $9, $10, $11, $12, now(), $13, $14)
+         SELECT id, project_id, run_id, work_order_id, attempt, instance_id, source_seq,
+                kind, tool, text, native_type, observed_at, $15::timestamptz, worker_id, batch_id
+           FROM unnest(
+                  $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::int[], $6::uuid[],
+                  $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[],
+                  $12::timestamptz[], $13::text[], $14::uuid[]
+                ) AS t(id, project_id, run_id, work_order_id, attempt, instance_id, source_seq,
+                       kind, tool, text, native_type, observed_at, worker_id, batch_id)
          ON CONFLICT (run_id, source_seq) DO NOTHING
          RETURNING ${EVENT_COLUMNS}`,
         [
-          newId(),
-          run.project_id,
-          run.id,
-          run.work_order_id,
-          guard.attempt,
-          run.instance_id,
-          row.sourceSeq.toString(),
-          row.kind,
-          row.tool,
-          row.text,
-          row.nativeType,
-          (row.observedAt ?? now).toISOString(),
-          workerId,
-          batchId,
+          fresh.map(() => newId()),
+          fresh.map(() => run.project_id),
+          fresh.map(() => run.id),
+          fresh.map(() => run.work_order_id),
+          fresh.map(() => guard.attempt),
+          fresh.map(() => run.instance_id),
+          fresh.map(({ row }) => row.sourceSeq.toString()),
+          fresh.map(({ row }) => row.kind),
+          fresh.map(({ row }) => row.tool),
+          fresh.map(({ row }) => row.text),
+          fresh.map(({ row }) => row.nativeType),
+          fresh.map(({ row }) => (row.observedAt ?? now).toISOString()),
+          fresh.map(() => workerId),
+          fresh.map(() => batchId),
+          now.toISOString(),
         ],
       );
-      const writtenRow = inserted.rows[0];
-      // 并发下另一个事务抢先写了同一序号：按回放处理，不写第二行。
-      if (writtenRow === undefined) {
-        replayed += 1;
-        continue;
-      }
-      written.push(toRecorded(writtenRow));
+      for (const row of inserted.rows) written.push(toRecorded(row));
+      // 并发下另一个事务抢先写了同一序号：按回放处理。
+      replayed += fresh.length - inserted.rows.length;
     }
 
     if (written.length > 0) {
