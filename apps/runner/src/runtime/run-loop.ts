@@ -443,6 +443,34 @@ function assertCount(value: number, field: string, max: number): number {
   return value;
 }
 
+/**
+ * `maxRounds` 允许 `Infinity`（= 一直跑），这是生产 Runner 的默认形态。
+ *
+ * 原来它就夹在 `assertCount(…, MAX_LOOP_ROUNDS)` 里，上限 10000。空闲退避 3 秒
+ * 时，生产进程启动约 8.3 小时后循环自己走完、以退出码 0 结束 —— 看上去像「正常
+ * 收工」，实际上是一个没人要求的定时自杀。有界轮次只对一次性探针有意义，那里由
+ * `oneShot` 表达，不该借用这个数字。
+ */
+function assertRounds(value: number | undefined): number {
+  if (value === undefined) return Number.POSITIVE_INFINITY;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    fail("invalid-input", `maxRounds 必须是正整数或 Infinity：${String(value)}`, { field: "maxRounds" });
+  }
+  return value;
+}
+
+/** 保留的轮次记录上限。它只服务「刚才发生了什么」这类观察，不是审计日志。 */
+export const MAX_KEPT_ROUNDS = 200;
+
+/** 连续失败时的退避上限。有它才能既快速恢复又不把控制面打爆。 */
+export const MAX_ERROR_BACKOFF_MS = 60_000;
+
+function pushBounded<T>(list: T[], entry: T): void {
+  list.push(entry);
+  if (list.length > MAX_KEPT_ROUNDS) list.shift();
+}
+
 export interface NormalisedLoopConfig {
   workerId: string;
   instances: readonly string[];
@@ -485,7 +513,7 @@ export function normaliseLoopConfig(raw: LoopConfig): NormalisedLoopConfig {
     probeIntervalMs: assertTimer(raw.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS, "probeIntervalMs"),
     runConcurrency: assertCount(raw.runConcurrency ?? DEFAULT_RUN_CONCURRENCY, "runConcurrency", 8),
     probeConcurrency: assertCount(raw.probeConcurrency ?? DEFAULT_PROBE_CONCURRENCY, "probeConcurrency", 16),
-    maxRounds: assertCount(raw.maxRounds ?? MAX_LOOP_ROUNDS, "maxRounds", MAX_LOOP_ROUNDS),
+    maxRounds: assertRounds(raw.maxRounds),
     probes: raw.probes !== false,
     integrations: raw.integrations !== false,
   };
@@ -1221,14 +1249,44 @@ export async function runLoop(
 
   let lastProbeAt = 0;
 
+  let backoff = normalised.idleBackoffMs;
   for (let round = 0; round < normalised.maxRounds; round += 1) {
     if (options.handle?.stopped === true) {
       stats.stopped = true;
       break;
     }
 
-    const result = await runOnce(ctx, outbox, stats, options.handle);
-    rounds.push(result);
+    // 控制面不可达不是崩溃。`main.ts` 的契约写得很清楚：500、超时、重启都按
+    // 退避重试。但这里此前没有任何 try/catch，一次 `TransportError` 就会穿透
+    // 整个循环，进程以退出码 1 结束，内存里的 outbox（还没送出去的结单）全丢。
+    let result: RoundResult;
+    try {
+      result = await runOnce(ctx, outbox, stats, options.handle);
+    } catch (error) {
+      // 只保留最近若干轮：这个数组是给调用方看「刚才发生了几件事」的，
+      // 没人会读一万条。无限累积会让长期运行的进程慢慢吃光内存。
+      // 记成一条 `skipped`：这一轮确实什么都没做成，但进程没有停止。
+      // `failure` 带上原因，运维能从日志里看出是控制面不可达还是别的问题。
+      pushBounded(rounds, {
+        lane: "runs",
+        action: "skipped",
+        runId: null,
+        instanceId: null,
+        outcome: null,
+        failure: error instanceof RunLoopError ? error.reason : "claim-failed",
+        detail: error instanceof Error ? error.message : String(error),
+        replayed: 0,
+        queued: 0,
+        at: now(),
+      });
+      stats.rounds += 1;
+      backoff = Math.min(backoff * 2, MAX_ERROR_BACKOFF_MS);
+      await sleep(backoff);
+      continue;
+    }
+    // 成功一轮就把退避收回去；连续失败才会累加。
+    backoff = normalised.idleBackoffMs;
+    pushBounded(rounds, result);
     stats.rounds += 1;
 
     if (result.action === "idle") {
@@ -1236,12 +1294,15 @@ export async function runLoop(
       // 静默地一条探测都不发——配置里少写一个字段不该有这种后果。
       if (normalised.integrations) {
         const integrationResult = await pollIntegrations(ctx, stats);
-        if (integrationResult !== null) rounds.push(integrationResult);
+        if (integrationResult !== null) pushBounded(rounds, integrationResult);
       }
-      if (normalised.probes !== undefined && now().getTime() - lastProbeAt >= normalised.probeIntervalMs) {
+      // `probes` 已经被 `normaliseLoopConfig` 归一成布尔值（`raw.probes !== false`），
+      // 所以这里只能判真假。写成 `!== undefined` 时它对 `false` 恒成立 ——
+      // 关掉探测的配置依然在发探测。
+      if (normalised.probes && now().getTime() - lastProbeAt >= normalised.probeIntervalMs) {
         lastProbeAt = now().getTime();
         const probeResult = await pollProbes(ctx, stats);
-        if (probeResult !== null) rounds.push(probeResult);
+        if (probeResult !== null) pushBounded(rounds, probeResult);
       }
     }
 

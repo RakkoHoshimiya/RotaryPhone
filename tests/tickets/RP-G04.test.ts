@@ -210,6 +210,32 @@ describe("numbering", () => {
     expect(log.snapshot().records.map((record) => record.seq)).toContain(4);
   });
 
+  it("recovers the segment number when a crash lands between the record and the state file", () => {
+    // 轮转时先写新段、再写 state。若在两步之间崩溃，重启时 state 里还是旧段号。
+    // 只修 `nextSeq` 不够：下一次写入会把更大的序号写回**旧段**，再重启一次
+    // 按文件名顺序回放就会读到序号倒退，整条 run 的日志从此读不出来。
+    const log = journal({ maxSegmentRecords: 2 });
+    log.appendOutbound("status", { state: "claimed" }); // 1
+    log.appendOutbound("status", { state: "running" }); // 2 → 触发轮转
+    log.appendOutbound("status", { state: "finished" }); // 3，写进第 2 段
+
+    // 模拟「写完记录、没写 state」的那次崩溃：把 state 退回轮转前的样子。
+    writeFileSync(
+      join(root, "run-1", "journal", "state.json"),
+      JSON.stringify({ version: 1, nextSeq: 3, ackedThrough: 0, segment: 1 }),
+    );
+
+    // 重新打开：段号必须跟着磁盘上最新的那一段走。
+    const reopened = reopen();
+    expect(reopened.highestSeq).toBe(3);
+    const appended = reopened.appendOutbound("activity", { note: "重开之后" });
+    expect(appended.record.seq).toBe(4);
+
+    // 再开一次：如果上一步把 4 写回了第 1 段，这里就会报 seq-regression。
+    const third = reopen();
+    expect(third.highestSeq).toBe(4);
+  });
+
   it("refuses a sequence regression on disk", () => {
     const log = journal();
     log.appendOutbound("status", { state: "claimed" });

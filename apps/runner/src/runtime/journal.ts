@@ -431,10 +431,24 @@ export class Journal {
       this.segmentLines = segment === this.segmentFiles().at(-1) ? lines.filter((line) => line.trim() !== "").length : 0;
     }
     const highest = this.records.at(-1)?.seq ?? 0;
-    if (this.state.nextSeq <= highest) {
-      // The state file is written after the record: a crash between the two leaves
-      // it behind, and the record on disk is the one that actually happened.
-      this.state = { ...this.state, nextSeq: highest + 1 };
+    // 段的编号也要一起对齐，不只是 `nextSeq`。
+    //
+    // 轮转时先写新段（如 `000002.ndjson`，seq=513）再写 state。若在这两步之间
+    // 崩溃，重启时 state 里仍是 `segment: 1`，而只修 `nextSeq` 会让下一次写入
+    // 把 514 号记录写回 `000001.ndjson`。再重启一次，按文件名顺序回放就会读到
+    // 「514 之后又是 513」，永久报 `seq-regression` —— 整条 run 的日志从此读不
+    // 出来。磁盘上已经有的那一段才是事实。
+    const latestSegment = this.segmentFiles().at(-1) ?? this.state.segment;
+    const rebuilt =
+      this.state.nextSeq <= highest || this.state.segment !== latestSegment
+        ? {
+            ...this.state,
+            nextSeq: Math.max(this.state.nextSeq, highest + 1),
+            segment: latestSegment,
+          }
+        : null;
+    if (rebuilt !== null) {
+      this.state = rebuilt;
       this.writeState(this.state);
     }
   }

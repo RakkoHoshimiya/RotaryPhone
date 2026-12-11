@@ -351,10 +351,23 @@ describe("RP-I07 config", () => {
     expect(config.runConcurrency).toBe(1);
   });
 
-  it("keeps the round cap bounded", () => {
-    expect(() => normaliseLoopConfig({ workerId: "r", instances: ["i"], maxRounds: MAX_LOOP_ROUNDS + 1 })).toThrow(
-      /maxRounds/,
-    );
+  it("lets a production runner run without a round cap", () => {
+    // 生产 Runner 默认无限轮次。上限 10000 配上 3 秒空闲退避，等于让进程在
+    // 约 8.3 小时后自己退出 —— 看上去像正常收工，实际是没人要求的定时自杀。
+    const config = normaliseLoopConfig({ workerId: "r", instances: ["i"] });
+    expect(config.maxRounds).toBe(Number.POSITIVE_INFINITY);
+    expect(
+      normaliseLoopConfig({ workerId: "r", instances: ["i"], maxRounds: Number.POSITIVE_INFINITY }).maxRounds,
+    ).toBe(Number.POSITIVE_INFINITY);
+    // 显式给一个小数字仍然有效（一次性探针会这么用）。
+    expect(normaliseLoopConfig({ workerId: "r", instances: ["i"], maxRounds: 3 }).maxRounds).toBe(3);
+    // 非正数仍然是坏输入。
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      expect(
+        () => normaliseLoopConfig({ workerId: "r", instances: ["i"], maxRounds: bad }),
+        String(bad),
+      ).toThrow(/maxRounds/);
+    }
   });
 });
 
@@ -896,6 +909,51 @@ describe("RP-I07 loop", () => {
     expect(result.stats.stopped).toBe(true);
     // 没有领取任何东西。
     expect(h.calls).toEqual([]);
+  });
+
+  it("keeps running when the control plane throws", async () => {
+    // 控制面 500、超时、重启都只是「这一轮没成」，不是进程该退出。此前循环里
+    // 没有 try/catch，一次 TransportError 就穿透出去，进程以退出码 1 结束，
+    // 内存里还没送出去的 outbox 全丢。
+    const h = harness({ claims: [null] });
+    let attempts = 0;
+    h.ports.claims = {
+      async poll() {
+        attempts += 1;
+        if (attempts < 3) throw new Error("控制面 503");
+        return null;
+      },
+    };
+    const config = { ...CONFIG, idleBackoffMs: 50, maxRounds: 4 };
+    const result = await runLoop(config, h.ports, {});
+
+    // 三次都抛错，循环仍然跑完 4 轮，而不是在第一次就炸掉。
+    expect(attempts).toBeGreaterThanOrEqual(3);
+    expect(result.stats.stopped).toBe(false);
+    expect(result.rounds.some((round) => round.failure === "claim-failed")).toBe(true);
+  });
+
+  it("does not claim probes when the config turns them off", async () => {
+    // `probes` 归一成布尔值之后，判断条件必须看真假。写成 `!== undefined` 时，
+    // `false` 也满足它，于是「关掉探测」的配置依然在发探测 —— 多打一整条分道的
+    // 请求，而配置里明明写着关。
+    const h = harness({ claims: [null], probes: true, integrations: true });
+    let claimed = 0;
+    h.ports.probes = {
+      async claim() {
+        claimed += 1;
+        return null;
+      },
+      async run() {
+        return { status: "ok", reasonCode: null };
+      },
+      async report() {
+        return { recorded: true };
+      },
+    };
+    const config = { ...CONFIG, probes: false };
+    await runLoop(config, h.ports, { oneShot: true });
+    expect(claimed).toBe(0);
   });
 
   it("runs probes on their own worker id", async () => {
