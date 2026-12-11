@@ -765,8 +765,13 @@ describe("downloading a ready artifact", () => {
       uploaded.artifactId,
     );
     expect(counter.opens()).toBe(1);
-    await collect(download.open());
-    expect(counter.opens()).toBe(2);
+    const served = await collect(download.open());
+    // 校验时已经读过一遍，服务时不该再读一次。这条用例的名字一直写的是
+    // 「读一次、不再为服务读第二次」，但此前断言的是 `opens() === 2` ——
+    // 把双读固化成了预期。
+    expect(counter.opens()).toBe(1);
+    // 而且交出去的字节必须与校验过的那份完全一致。
+    expect(served.equals(toBuffer("只读一遍"))).toBe(true);
     await seeded.cleanup();
   });
 
@@ -843,20 +848,27 @@ describe("artifacts that are not downloadable yet", () => {
     await seeded.cleanup();
   });
 
-  it("refuses a pending artifact even when its object is gone", async () => {
+  it("refuses a pending artifact by state, without telling whether its object exists", async () => {
+    // 状态检查必须排在「文件在不在」之前。
+    //
+    // 反过来的话，pending 制品的响应会随磁盘状态变化：文件还在是 `not-ready`，
+    // 文件没了是 `missing-object` —— 把两件事放在一起看，就能从错误码反推
+    // 上传进度。文件头第 2 条写的就是「state 在前、exists 在后」。
     const seeded = await seed();
     const uploaded = await upload(seeded, "半成品");
     await seeded.pool.query(
       "UPDATE artifacts SET state = 'pending', ready_at = NULL WHERE id = $1",
       [uploaded.artifactId],
     );
-    await rm(path.join(seeded.root, uploaded.storageKey), { force: true });
-
-    const error = await expectApiError(
-      downloadArtifact(downloadDeps(seeded), alice, seeded.projectId, uploaded.artifactId),
-      "NOT_FOUND",
-    );
-    expect(error.details).toMatchObject({ reason: "missing-object" });
+    // 两种情况都必须给同一个答案。
+    for (const removeObject of [false, true]) {
+      if (removeObject) await rm(path.join(seeded.root, uploaded.storageKey), { force: true });
+      const error = await expectApiError(
+        downloadArtifact(downloadDeps(seeded), alice, seeded.projectId, uploaded.artifactId),
+        "CONFLICT",
+      );
+      expect(error.details, `removeObject=${removeObject}`).toMatchObject({ reason: "not-ready" });
+    }
     await seeded.cleanup();
   });
 

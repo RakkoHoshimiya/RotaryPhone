@@ -644,10 +644,23 @@ async function prepare(
     })),
     edges: edges.map((edge) => `${edge.orderId}->${edge.dependsOnId}`).sort(),
     orders: orders.map((order) => `${order.id}:${order.state}`).sort(),
+    // 指纹必须覆盖排期真正读到的每一样东西。
+    //
+    // 原来只有 `id/version/timeZone/workWeek`：而 `schedule_capacities` 是独立
+    // 于 `working_calendars.version` 的一张表，改容量不会动日历版本；日历例外
+    // 同理。少这两项就会出现「输入变了但指纹没变」——命中旧快照，把已经过时的
+    // 排期当成当前结果给出去，而且没有任何地方会报错。
     calendar:
       calendar === null
         ? null
-        : { id: calendar.id, version: calendar.version, timeZone: calendar.timeZone, workWeek: calendar.workWeek },
+        : {
+            id: calendar.id,
+            version: calendar.version,
+            timeZone: calendar.timeZone,
+            workWeek: calendar.workWeek,
+            exceptions: calendar.exceptions,
+            capacities: calendar.capacities,
+          },
     horizonDays,
   });
 

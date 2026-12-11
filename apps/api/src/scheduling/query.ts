@@ -776,7 +776,12 @@ export async function readFeatureSchedule(
         ? new Map<string, EntryRow>()
         : await readForecastEntries(client, projectId, forecastHead.id);
 
-    const rows = await readOrders(client, projectId, { featureId }, { limit, cursor: null });
+    // `readOrders` 总是多取一条用来判断 `hasMore`，调用方必须自己截断。
+    // 这里不截不是「多渲染一条」那么简单：`featureProgress` 是按这一页的行算的，
+    // 多出来的那条会改变分母，进度数字跟着错。
+    const rows = (
+      await readOrders(client, projectId, { featureId }, { limit, cursor: null })
+    ).slice(0, limit);
     const byId = new Map(rows.map((row) => [row.id, row]));
     const blockingIds = rows.flatMap((row) => toIds(forecastEntries.get(row.id)?.blocking));
     const resolved = new Map([

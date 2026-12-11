@@ -332,17 +332,40 @@ async function* iterateStream(stream: NodeJS.ReadableStream): AsyncIterable<Uint
 }
 
 /** 一边读一边算摘要与长度：下载路径上不可能先读两遍。 */
+/**
+ * 边读边算摘要，同时把字节留下来。
+ *
+ * 留下来的这一份是为了让调用方不必再读一遍盘：此前 `verify: true` 时先把整个
+ * 对象读一遍算哈希，`open()` 又被调用一次、整份 `Buffer.concat` 到内存里。
+ * 一份 256MB 的制品因此要走两遍 IO、并在内存里驻留两份。
+ *
+ * 保留上限 `RETAIN_BYTES`：超过它的对象只算哈希不留字节，调用方照常走流式读取
+ * —— 宁可多读一次盘，也不能为了一份大制品把内存吃掉。
+ */
+const RETAIN_BYTES = 16 * 1024 * 1024;
+
 async function hashStream(
   source: AsyncIterable<Uint8Array>,
-): Promise<{ sha256: string; byteSize: number }> {
+  options: { retain?: boolean } = {},
+): Promise<{ sha256: string; byteSize: number; retained: Buffer | null }> {
   const hasher = createHash("sha256");
+  const chunks: Buffer[] = [];
+  let retainedBytes = 0;
   let byteSize = 0;
+  const retain = options.retain === true;
   for await (const chunk of source) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     byteSize += buffer.byteLength;
     hasher.update(buffer);
+    if (retain && retainedBytes + buffer.byteLength <= RETAIN_BYTES) {
+      chunks.push(Buffer.from(buffer));
+      retainedBytes += buffer.byteLength;
+    }
   }
-  return { sha256: hasher.digest("hex"), byteSize };
+  // 超限就把已留的丢掉：一份「前 16MB」比没有更容易被误当成完整内容。
+  const retained =
+    retain && byteSize <= RETAIN_BYTES && chunks.length > 0 ? Buffer.concat(chunks) : null;
+  return { sha256: hasher.digest("hex"), byteSize, retained };
 }
 
 /* ================================================================== */
@@ -395,6 +418,23 @@ export async function downloadArtifact(
   }
   const declaredByteSize = Number(row.byte_size);
 
+  // 先看状态，再问磁盘。
+  //
+  // 顺序不能反：`exists` 会告诉调用方「受控存储里有没有这个键」，而一份
+  // `pending` 的制品本来就不该被问这个问题 —— 把两件事放在一起看，就能从
+  // 「missing-object 还是 not-ready」反推上传进度。文件头第 2 条写的是
+  // 「state 在前、exists 在后」，代码此前是反的。
+  if (!(DOWNLOADABLE_STATES as readonly string[]).includes(row.state)) {
+    throw refuse(
+      {
+        kind: "refused",
+        reason: "not-ready",
+        detail: `制品当前状态为 ${row.state}，只有 ready 的制品可以下载`,
+      },
+      { artifactId: id, state: row.state },
+    );
+  }
+
   const objectExists = await deps.store.exists(storageKey);
   if (!objectExists) {
     throw refuse(
@@ -407,26 +447,16 @@ export async function downloadArtifact(
     );
   }
 
-  // 状态检查在「对象在不在」之后：一份 pending 的制品不该顺便泄漏「磁盘上
-  // 有没有它的文件」——那两件事单独看都不心疼，一起看就能推断上传进度。
-  if (!(DOWNLOADABLE_STATES as readonly string[]).includes(row.state)) {
-    throw refuse(
-      {
-        kind: "refused",
-        reason: "not-ready",
-        detail: `制品当前状态为 ${row.state}，只有 ready 的制品可以下载`,
-      },
-      { artifactId: id, state: row.state },
-    );
-  }
-
   const openBytes = (): AsyncIterable<Uint8Array> => iterateStream(deps.store.open(storageKey));
 
   let verifiedSha256 = declaredSha256;
+  let retained: Buffer | null = null;
   if (verify) {
     // 只有重算才能证明「你拿到的就是当时那份」。这条会读一遍整个对象，
     // 所以调用方可以关掉它（批量导出），但默认开着。
-    const measured = await hashStream(openBytes());
+    // 读到的字节顺手留下（上限 16MB），让下面的 `open()` 不必再读一次。
+    const measured = await hashStream(openBytes(), { retain: true });
+    retained = measured.retained;
     const verdict = judgeDownload({
       state: row.state,
       objectExists: true,
@@ -445,9 +475,15 @@ export async function downloadArtifact(
   return {
     descriptor,
     headers: downloadHeaders({ descriptor, inline }),
-    open: openBytes,
+    // 已经读过一遍就别再读第二遍；没留字节（未校验或超过上限）才回落到流式。
+    open: retained === null ? openBytes : () => singleChunk(retained),
     verifiedSha256,
   };
+}
+
+/** 把一份已经读到的字节当成单块流交出去。 */
+async function* singleChunk(bytes: Buffer): AsyncIterable<Uint8Array> {
+  yield bytes;
 }
 
 /* ================================================================== */

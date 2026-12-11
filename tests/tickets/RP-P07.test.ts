@@ -544,6 +544,16 @@ describe("RP-P07 feature schedule", () => {
     await pool.end();
   });
 
+  it("never returns more rows than the caller asked for", async () => {
+    // `readOrders` 内部按 `limit + 1` 取，多出来的那条用来判断 `hasMore`。
+    // 调用方不截断的话，这一页会多渲染一条 —— 更糟的是 `featureProgress`
+    // 按这页的行算，多一条就改变分母，进度数字跟着错。
+    const { pool, alpha, featureId } = await seed();
+    const view = await readFeatureSchedule(deps(pool), alice, alpha, featureId, { limit: 2 });
+    expect(view.entries.length).toBeLessThanOrEqual(2);
+    await pool.end();
+  });
+
   it("computes progress from the weights the baseline froze", async () => {
     const { pool, alpha, featureId, orders } = await seed();
     const { baseline } = await publishBaselineOn(pool, alpha);
