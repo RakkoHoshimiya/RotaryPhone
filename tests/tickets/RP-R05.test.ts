@@ -680,6 +680,46 @@ describe("a completed run lands in review", () => {
   });
 });
 
+describe("a late report does not overwrite the run that is now in charge", () => {
+  it("records the closure but leaves the order alone once a newer run exists", async () => {
+    // Run 1 结单后，工单经重试派发了 Run 2 并进入 running；此时 Run 1 的迟到结单
+    // （内容不同的第二次提交）到达。此前它会把正在跑的 Run 2 强行改写为
+    // review/failed/blocked —— `stop-confirmation` 与 `reconcile` 都做了这项
+    // 检查，这里曾经漏掉。
+    const seeded = await seed();
+    const evidence = await bundleAndReport(seeded);
+    await exited(seeded);
+
+    // 关键：Run 1 **还没有结单**。它拿到了退出证明，但工单已经被重试派发给了
+    // Run 2 —— 这正是迟报发生的时刻。
+    await seeded.pool.query("UPDATE runs SET state = 'finished' WHERE id = $1", [seeded.runId]);
+    const newer = await seeded.pool.query<{ id: string }>(
+      `INSERT INTO runs (id, project_id, work_order_id, package_id, publication_revision,
+                         publication_sha256, generation, order_version, state,
+                         baseline_repository_id, baseline_ref, baseline_sha,
+                         instance_id, instance_config_version, spec, spec_hash, enqueued_by)
+       SELECT gen_random_uuid(), project_id, work_order_id, package_id, publication_revision,
+              publication_sha256, generation, order_version, 'running',
+              baseline_repository_id, baseline_ref, baseline_sha,
+              instance_id, instance_config_version, spec, spec_hash, 'late-report-test'
+         FROM runs WHERE id = $1
+       RETURNING id`,
+      [seeded.runId],
+    );
+    expect(newer.rows[0]?.id).toBeDefined();
+    const before = await readOrderRow(seeded.pool, seeded.design.id);
+    // Run 1 的迟到结单：它以为自己还在掌舵，其实工单已经换人了。
+    const late = await finalize(seeded, { evidence: [evidence.bundle, evidence.report] });
+
+    // 结单记下来了（它是事实），但没有推进任何状态。
+    expect(late.advancedTo).toBeNull();
+    expect(late.slotReleased).toBe(false);
+    const after = await readOrderRow(seeded.pool, seeded.design.id);
+    expect(after.state).toBe(before.state);
+    expect(after.version).toBe(before.version);
+  });
+});
+
 describe("a repeated submission is a replay", () => {
   it("returns the stored report instead of writing a second row", async () => {
     const seeded = await seed();

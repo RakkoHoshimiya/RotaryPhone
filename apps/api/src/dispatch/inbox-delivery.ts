@@ -600,12 +600,15 @@ export async function pullInbox(
       }
     }
 
+    // `AND m.attempt = $2`：取件必须只认当前这一次尝试。少了它，新尝试的
+    // runner 会领到上一次尝试留下的答复，交回执时又被 `stale-session` 拒掉，
+    // 于是每次轮询都重复投递同一条旧答复。
     const queued = await client.query<MessageRow>(
       `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_JOIN}
-        WHERE m.run_id = $1 AND m.delivery_state = 'queued'
+        WHERE m.run_id = $1 AND m.attempt = $2 AND m.delivery_state = 'queued'
         ORDER BY m.answered_at, m.id
         FOR UPDATE OF m`,
-      [run.id],
+      [run.id, guard.attempt],
     );
 
     const handed: InboxMessage[] = [];
@@ -629,6 +632,9 @@ export async function pullInbox(
             now,
           ],
         );
+        // 请求本身也要落定为 expired。只标消息的话，`recordReceipt` 之后仍会
+        // 查到这条 `answered` 的请求，工单永远回不到 running。
+        await settleRequest(client, row.request_id, "expired");
         continue;
       }
 

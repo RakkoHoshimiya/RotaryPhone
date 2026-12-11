@@ -579,6 +579,36 @@ describe("RP-W07 idempotency", () => {
   });
 });
 
+describe("RP-W07 publishing does not drag a started order back", () => {
+  it("refuses to republish when an order has already left draft/ready", async () => {
+    // 发布要把每张工单推到 `ready`。不锁、也不看状态的话，一张已经被派工推到
+    // `queued` 的工单会被覆写回 `ready` —— 同一条工单于是可以再被派一次。
+    const seeded = await seed();
+    const { pool, projectId, design, pkg } = seeded;
+    await publishPackage({ pool }, alice, projectId, pkg.id, { commandKey: "pub-1" });
+
+    // 模拟并发的派工：工单已经进入 queued。
+    await pool.query("UPDATE work_orders SET state = 'queued' WHERE id = $1", [design.id]);
+    // 正文改动，让这次发布成为新修订而不是重放。
+    await pool.query("UPDATE work_orders SET goal = '改过之后的目标' WHERE id = $1", [design.id]);
+
+    // 发布前的状态校验先拦住了它（报错更精确地指出是哪张单、什么状态）。
+    // 新增的 `AND state IN ('draft','ready')` 与 FOR UPDATE 是第二道闸门，
+    // 专门对付「校验通过之后、写回之前被人推进」的那个窄窗口。
+    await expect(
+      publishPackage({ pool }, alice, projectId, pkg.id, { commandKey: "pub-2" }),
+    ).rejects.toThrow(/只有草稿工单/);
+
+    // 工单没有被拖回 ready。
+    const state = await pool.query<{ state: string }>(
+      "SELECT state FROM work_orders WHERE id = $1",
+      [design.id],
+    );
+    expect(state.rows[0]?.state).toBe("queued");
+    await pool.end();
+  });
+});
+
 describe("RP-W07 the shared dispatch and claim predicate", () => {
   it("refuses a frozen revision by package and revision", async () => {
     const { pool, projectId, pkg } = await seed();

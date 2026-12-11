@@ -947,6 +947,20 @@ describe("RP-Q11 receipts", () => {
     expect((error.details as { reason?: string }).reason).toBe("request-mismatch");
   });
 
+  it("does not hand a newer attempt's answer to the attempt that is running now", async () => {
+    // 答复属于第 2 次尝试，而当前 runner 还在第 1 次：它不该看见这条答案。
+    // 少了 attempt 过滤，它每次轮询都会领到这条旧答复，交回执时又被
+    // `stale-session` 拒掉 —— 一个不会自己停下来的循环。
+    const seeded = await seed();
+    const parkedAnswer = await answered(seeded);
+    await seeded.pool.query("UPDATE run_inbox_messages SET attempt = 2 WHERE id = $1", [
+      parkedAnswer.messageId,
+    ]);
+
+    const pulled = await pull(seeded, at(50));
+    expect(pulled.messages).toEqual([]);
+  });
+
   it("refuses a receipt from a stale attempt", async () => {
     const seeded = await seed();
     const parkedAnswer = await answered(seeded);

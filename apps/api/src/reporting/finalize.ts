@@ -691,17 +691,54 @@ async function readClosureByAttempt(
 }
 
 /** 库里最新一条退出证明。结单必须挂在它上面。 */
-async function readLatestProof(reader: Reader, runId: string): Promise<ProofRow | null> {
+/**
+ * 这一**次尝试**的退出证明。
+ *
+ * 必须按 `attempt` 过滤：`ORDER BY attempt DESC` 只取最新一条，当 attempt 1
+ * 已有 `released` 证明、attempt 2 还没退出时，attempt 2 的结单会拿 attempt 1
+ * 的证明去通过「已确认退出」这道门 —— 一次根本没结束的运行就这样结了单。
+ */
+async function readLatestProof(
+  reader: Reader,
+  runId: string,
+  attempt: number,
+): Promise<ProofRow | null> {
   const result = await reader.query<ProofRow>(
     `SELECT id, attempt, job_id, status, exit_code, source, container_id,
             disposition, reason, proof_key
        FROM run_exit_proofs
-      WHERE run_id = $1
-      ORDER BY attempt DESC, recorded_at DESC
+      WHERE run_id = $1 AND attempt = $2
+      ORDER BY recorded_at DESC
       LIMIT 1`,
-    [runId],
+    [runId, attempt],
   );
   return result.rows[0] ?? null;
+}
+
+/**
+ * 这条工单上是否已经有比 `runId` 更新的 run。
+ *
+ * 结单时的处境和退出确认不同：那时本 run 往往已经 `finished`（`confirmStop`
+ * 先做），所以「找当前活跃 run」会返回 null，正常结单反而会被误判成迟报。
+ *
+ * 真正要回答的是「之后有没有人重试派发了新的尝试」。按 `queue_seq` 判断比按
+ * 状态判断更贴切：新 run 出现在队列里就说明工单已经翻页了，无论它此刻是
+ * queued、running 还是也已经结束。
+ */
+async function hasNewerRun(
+  client: PoolClient,
+  projectId: string,
+  workOrderId: string,
+  runId: string,
+): Promise<boolean> {
+  const result = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n
+       FROM runs newer
+      WHERE newer.project_id = $1 AND newer.work_order_id = $2
+        AND newer.queue_seq > (SELECT queue_seq FROM runs WHERE id = $3)`,
+    [projectId, workOrderId, runId],
+  );
+  return Number(result.rows[0]?.n ?? "0") > 0;
 }
 
 async function readArtifactRows(
@@ -992,7 +1029,7 @@ export async function finalizeRun(
     }
 
     // 退出证明：必须有、必须受信、必须已结账、必须与上报内容一致。
-    const proof = await readLatestProof(client, id);
+    const proof = await readLatestProof(client, id, attempt);
     if (proof === null) {
       throw refusal("exit-proof-missing", "这条运行没有任何退出证明，结单必须建立在已确认的退出上", {
         runId: id,
@@ -1188,7 +1225,28 @@ export async function finalizeRun(
     if (stored === undefined) throw apiError.internal("结单报告写入后读不回来");
 
     // 推进工单。诊断路径一个字段都不动——这正是「没有审核推进」。
+    //
+    // 推进之前必须确认这条 run 仍是工单当前的 run。迟到的结单（Run 1 已退出、
+    // 工单经重试派发了 Run 2 并进入 running）会把正在跑的 Run 2 强行改写为
+    // review/failed/blocked。`stop-confirmation` 与 `reconcile` 都做了这项检查，
+    // 这里是漏掉的那一处。
     if (advancedTo !== null) {
+      const superseded = await hasNewerRun(
+        client,
+        lockedRun.project_id,
+        lockedRun.work_order_id,
+        id,
+      );
+      if (superseded) {
+        // 不是当前 run：结单仍然记下来（它是事实），但不推进工单。
+        // `advancedTo: null` 就是「什么都没推」，与取消意图已提交时的表达一致。
+        return {
+          report: toReport(stored as ClosureRow),
+          replayed: false,
+          advancedTo: null,
+          slotReleased: false,
+        };
+      }
       await client.query(
         `UPDATE work_orders
             SET state = $3, version = version + 1, updated_at = $4

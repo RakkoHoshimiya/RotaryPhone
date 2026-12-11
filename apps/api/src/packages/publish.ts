@@ -353,13 +353,18 @@ async function readOrders(
   packageId: string,
 ): Promise<OrderRow[]> {
   const rows = await client.query<OrderRow>(
+    // `FOR UPDATE OF w`：发布要把每张工单推到 `ready`，所以必须先锁住它们。
+    // 不锁的话，读完 `draft` 之后到写回之间，并发的派工或人工开工可能已经把
+    // 工单推进到 `queued`/`running`，这次发布就会把它覆写回 `ready` ——
+    // 同一条工单于是可以被派第二次。按 id 排序加锁，避免与其它写路径反向。
     `SELECT w.id, w.number, w.work_order_key, w.type, w.title, w.goal, w.scope,
             w.deliverables, w.criteria, w.inputs, w.mode, w.state, w.generation,
             w.published_revision
        FROM task_package_items i
        JOIN work_orders w ON w.project_id = i.project_id AND w.id = i.work_order_id
       WHERE i.package_id = $1
-      ORDER BY i.ordinal`,
+      ORDER BY i.ordinal
+        FOR UPDATE OF w`,
     [packageId],
   );
   if (rows.rows.length === 0) {
@@ -874,12 +879,22 @@ export async function publishPackage(
         for (const order of orders) {
           // `publish` is only legal from draft; the gate above already refused
           // every other incoming state, so this update is the transition.
-          await client.query(
+          const moved = await client.query(
             `UPDATE work_orders
                 SET state = 'ready', published_revision = $3, version = version + 1, updated_at = $4
-              WHERE project_id = $1 AND id = $2`,
+              WHERE project_id = $1 AND id = $2 AND state IN ('draft', 'ready')
+              RETURNING id`,
             [projectId, order.id, revision, now],
           );
+          if (moved.rowCount === 0) {
+            // 锁在手里还是没更新到：工单在本次事务之前就已经离开 draft/ready。
+            // 这不是「已经发布过」，是「有人先开工了」，必须整体回滚让调用方重来。
+            throw new ApiError(
+              "CONFLICT",
+              `工单 ${order.work_order_key} 已经被推进到 ${order.state}，不能再发布；请刷新后重试`,
+              { workOrderId: order.id, state: order.state, reason: "order-not-draft" },
+            );
+          }
         }
 
         await client.query(
