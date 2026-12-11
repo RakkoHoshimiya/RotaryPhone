@@ -1244,11 +1244,27 @@ export async function listValidations(
       LIMIT $${values.length}`,
     values,
   );
-  const out: ValidationRecord[] = [];
-  for (const row of result.rows) {
-    out.push(toValidation(row, await readValidationAssertions(deps.pool, row.id)));
+  if (result.rows.length === 0) return [];
+
+  // 一次查出这一页所有记录的断言，再按 validation_id 分组。
+  // 原来是每行一次 `readValidationAssertions`：一页 50 条就是 51 次往返，
+  // 而它们要的只是同一张表里按外键分组的那些行。
+  const ids = result.rows.map((row) => row.id);
+  const assertions = await deps.pool.query<AssertionRow>(
+    `SELECT validation_id, assertion_id, outcome, detail, position
+       FROM run_validation_assertions
+      WHERE validation_id = ANY($1::uuid[])
+      ORDER BY validation_id, position ASC`,
+    [ids],
+  );
+  const byValidation = new Map<string, AssertionRow[]>();
+  for (const row of assertions.rows) {
+    const list = byValidation.get(row.validation_id) ?? [];
+    list.push(row);
+    byValidation.set(row.validation_id, list);
   }
-  return out;
+
+  return result.rows.map((row) => toValidation(row, byValidation.get(row.id) ?? []));
 }
 
 function clampLimit(raw: number | undefined): number {

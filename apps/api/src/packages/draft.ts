@@ -233,6 +233,27 @@ async function readPackage(
       ORDER BY i.ordinal`,
     [packageId],
   );
+  return toTaskPackage(row, items.rows.map(toPackageItem));
+}
+
+/** One item row → the shape a package carries. Shared by the single and list paths. */
+function toPackageItem(item: ItemRow): PackageItem {
+  return {
+    workOrderId: item.work_order_id,
+    ordinal: item.ordinal,
+    key: item.work_order_key,
+    type: item.type,
+    title: item.title,
+  };
+}
+
+/**
+ * 行 + 条目 → 对外的任务包。
+ *
+ * 抽出来是因为批量读（`listPackages`）与单条读（`readPackage`）必须给出**完全
+ * 一样**的形状；各写一份迟早会在某个字段上分叉。
+ */
+function toTaskPackage(row: PackageRow, items: readonly PackageItem[]): TaskPackage {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -242,13 +263,7 @@ async function readPackage(
     revision: row.revision,
     version: row.version,
     requiresApproval: KINDS_REQUIRING_APPROVAL.includes(row.kind as PackageKind),
-    items: items.rows.map((item) => ({
-      workOrderId: item.work_order_id,
-      ordinal: item.ordinal,
-      key: item.work_order_key,
-      type: item.type,
-      title: item.title,
-    })),
+    items: [...items],
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -539,13 +554,42 @@ export async function listPackages(
 ): Promise<TaskPackage[]> {
   await requireProjectRole(deps, principal, projectId, PACKAGE_READ_PERMISSION);
   const feature = assertUuid(featureId, "featureId");
-  const rows = await deps.pool.query<{ id: string }>(
-    "SELECT id FROM task_packages WHERE project_id = $1 AND feature_id = $2 ORDER BY created_at, id",
+
+  // 两次查询，不是 2N+1。
+  //
+  // 原来是先查 id 列表，再对每个 id 调 `readPackage`（它自己又查两次包和条目）：
+  // 一个功能有 20 个包就是 41 次往返。这些包属于同一个功能、同一个项目，
+  // 没有必须逐条读的理由。
+  const packages = await deps.pool.query<PackageRow>(
+    `SELECT ${PACKAGE_COLUMNS} FROM task_packages
+      WHERE project_id = $1 AND feature_id = $2
+      ORDER BY created_at, id`,
     [projectId, feature],
   );
-  const result: TaskPackage[] = [];
-  for (const row of rows.rows) {
-    result.push(await readPackage(deps.pool, projectId, row.id));
+  if (packages.rows.length === 0) return [];
+
+  const ids = packages.rows.map((row) => row.id);
+  const items = await deps.pool.query<ItemRow & { package_id: string }>(
+    `SELECT i.package_id, i.work_order_id, i.ordinal, w.work_order_key, w.type, w.title
+       FROM task_package_items i
+       LEFT JOIN work_orders w ON w.project_id = i.project_id AND w.id = i.work_order_id
+      WHERE i.project_id = $1 AND i.package_id = ANY($2::uuid[])
+      ORDER BY i.package_id, i.ordinal`,
+    [projectId, ids],
+  );
+
+  const itemsByPackage = new Map<string, PackageItem[]>();
+  for (const item of items.rows) {
+    const list = itemsByPackage.get(item.package_id) ?? [];
+    list.push({
+      workOrderId: item.work_order_id,
+      ordinal: item.ordinal,
+      key: item.work_order_key,
+      type: item.type,
+      title: item.title,
+    });
+    itemsByPackage.set(item.package_id, list);
   }
-  return result;
+
+  return packages.rows.map((row) => toTaskPackage(row, itemsByPackage.get(row.id) ?? []));
 }

@@ -590,6 +590,43 @@ describe("RP-W04 read", () => {
     await pool.end();
   });
 
+  it("reads a feature's packages in a constant number of queries", async () => {
+    // 原来是「先查 id 列表，再对每个 id 调 readPackage」—— 后者自己又查两次，
+    // 一个功能有 N 个包就是 2N+1 次往返。批量之后应当与包数量无关。
+    const { pool, project, featureA, design1, dev1, test1 } = await seed();
+    // 同一功能同一 kind 只能有一个草稿包；且 kind 与工单类型必须匹配
+    // （planning 放设计单、delivery 放开发单、change 放测试单）。
+    const combos = [
+      { kind: "planning" as const, order: design1.id },
+      { kind: "delivery" as const, order: dev1.id },
+      { kind: "change" as const, order: test1.id },
+    ];
+    for (const { kind, order } of combos) {
+      await createPackage({ pool }, alice, project.id, {
+        featureId: featureA,
+        kind,
+        workOrderIds: [order],
+        commandKey: `pkg-${kind}`,
+      });
+    }
+
+    const poolWithCount = pool as unknown as {
+      query: (...args: unknown[]) => Promise<unknown>;
+    };
+    const original = poolWithCount.query.bind(pool);
+    let queries = 0;
+    poolWithCount.query = (...args: unknown[]): Promise<unknown> => {
+      queries += 1;
+      return original(...args);
+    };
+
+    const listed = await listPackages({ pool }, alice, project.id, featureA);
+    expect(listed).toHaveLength(3);
+    // 一次鉴权 + 一次包 + 一次条目（鉴权本身也走池）。
+    expect(queries).toBeLessThanOrEqual(3);
+    await pool.end();
+  });
+
   it("hides a package from another project", async () => {
     const { pool, project, featureA, design1 } = await seed();
     const created = await createPackage({ pool }, alice, project.id, {
