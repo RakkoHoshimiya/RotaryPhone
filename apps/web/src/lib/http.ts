@@ -326,7 +326,16 @@ function failureFromResponse(input: {
   });
 }
 
-function toStaticMessage(kind: FailureKind): string {
+/**
+ * 某个失败类别在没有具体错误对象时该显示的话。
+ *
+ * 它一直存在，但**没有导出** —— 这正是 19 处调用写成
+ * `toStaticMessage(kind)` 的原因：调用方手里只有 `kind`（响应体里没有
+ * message，要在构造 `ApiRequestError` 之前先兜一句），而唯一可用的
+ * `toDisplayMessage` 第一行是 `instanceof` 判断，普通对象永远过不了，
+ * 于是每一处都退化成「发生了未预期的错误。」
+ */
+export function toStaticMessage(kind: FailureKind): string {
   switch (kind) {
     case "unauthenticated":
       return "登录已失效，请重新登录。";

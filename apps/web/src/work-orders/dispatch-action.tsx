@@ -24,7 +24,9 @@
  */
 import { useRef, useState, type ReactElement } from "react";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 
 /** Matches the server's `DISPATCH_PERMISSION` (RP-Q01). */
 export const DISPATCH_PERMISSION = "workOrder.dispatch" as const;
@@ -431,7 +433,7 @@ export function createDispatchTransport(options: {
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         details: record.details,
         retryable: response.status >= 500,

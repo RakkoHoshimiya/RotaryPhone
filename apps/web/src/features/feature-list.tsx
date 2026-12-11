@@ -31,7 +31,9 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { useInfiniteQuery, type QueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 /** One row, reduced to what the list shows. Unknown JSON fields are ignored. */
@@ -298,7 +300,7 @@ export function createFeatureListLoader(options: FeatureListLoaderOptions): Feat
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         retryable: response.status >= 500,
       });

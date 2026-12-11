@@ -40,7 +40,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, t
 import { Link } from "react-router-dom";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 /** Where a signed piece of text lives, pinned to the bytes that were signed. */
@@ -475,7 +477,7 @@ export function createFeatureDetailLoader(options: FeatureDetailLoaderOptions): 
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         retryable: response.status >= 500,
       });

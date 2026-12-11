@@ -32,6 +32,7 @@ import {
   DEFAULT_BASE_PREFIX,
   isApiRequestError,
   toDisplayMessage,
+  toStaticMessage,
 } from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
@@ -365,7 +366,7 @@ export function createBoardLoader(options: BoardLoaderOptions): BoardLoader {
         code: typeof record.code === "string" ? (record.code as never) : "INTERNAL",
         status: response.status,
         kind,
-        message: typeof record.message === "string" && record.message !== "" ? record.message : toDisplayMessage({ kind } as never),
+        message: typeof record.message === "string" && record.message !== "" ? record.message : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : requestId,
         retryable: response.status >= 500,
       });

@@ -34,6 +34,7 @@ import {
   DEFAULT_BASE_PREFIX,
   isApiRequestError,
   toDisplayMessage,
+  toStaticMessage,
 } from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
@@ -556,7 +557,7 @@ export function createPackageEditorLoader(options: PackageEditorLoaderOptions): 
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         details: record.details,
         retryable: response.status >= 500,
@@ -689,7 +690,7 @@ export function createPublishTransport(options: { projectId: string; basePrefix?
           message:
             typeof record.message === "string" && record.message !== ""
               ? record.message
-              : toDisplayMessage({ kind } as unknown),
+              : toStaticMessage(kind),
           requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
           details: record.details,
           retryable: response.status >= 500,

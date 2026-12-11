@@ -23,7 +23,9 @@
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import {
   useProjectEvents,
   type EventSourceFactory,
@@ -744,7 +746,7 @@ function jsonGet(
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         retryable: response.status >= 500,
       });

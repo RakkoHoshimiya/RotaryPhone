@@ -28,7 +28,9 @@ import type { ReactElement } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 import { projectBasePath, projectBoardPath, projectWorkOrderPath, type ProjectRole } from "./project-pages.tsx";
@@ -266,7 +268,7 @@ async function requestJson(ctx: PageContext, path: string, signal?: AbortSignal)
       code: (asString(record?.code) ?? "INTERNAL") as never,
       status: response.status,
       kind,
-      message: asString(record?.message) ?? toDisplayMessage({ kind } as never),
+      message: asString(record?.message) ?? toStaticMessage(kind),
       requestId: asString(record?.requestId) ?? requestId,
       retryable: response.status >= 500,
     });
@@ -1028,7 +1030,7 @@ export function createHarnessSelector(options: {
         code: (asString(record?.code) ?? "INTERNAL") as never,
         status: response.status,
         kind,
-        message: asString(record?.message) ?? toDisplayMessage({ kind } as never),
+        message: asString(record?.message) ?? toStaticMessage(kind),
         retryable: response.status >= 500,
       });
     }

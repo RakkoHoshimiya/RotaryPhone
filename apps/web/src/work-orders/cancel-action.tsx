@@ -35,7 +35,9 @@
  */
 import { useRef, useState, type ReactElement } from "react";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 /** Matches the server's `CANCEL_PERMISSION` (RP-Q05). */
@@ -477,7 +479,7 @@ export function createCancelTransport(options: {
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         details: record.details,
         retryable: response.status >= 500,

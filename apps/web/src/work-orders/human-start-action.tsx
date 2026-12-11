@@ -24,7 +24,9 @@
  */
 import { useRef, useState, type ReactElement } from "react";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 /** Matches the server's `HUMAN_START_PERMISSION` (RP-W10). */
@@ -331,7 +333,7 @@ export function createHumanStartTransport(options: {
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         details: record.details,
         retryable: response.status >= 500,

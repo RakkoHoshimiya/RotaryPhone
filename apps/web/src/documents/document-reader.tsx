@@ -29,6 +29,7 @@ import {
   DEFAULT_BASE_PREFIX,
   isApiRequestError,
   toDisplayMessage,
+  toStaticMessage,
 } from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 import { DOCUMENT_KIND_LABELS, parseMarkdown, type PreviewBlock } from "./document-editor.tsx";
@@ -371,7 +372,7 @@ export function createDocumentReaderLoader(options: DocumentReaderLoaderOptions)
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         retryable: response.status >= 500,
       });

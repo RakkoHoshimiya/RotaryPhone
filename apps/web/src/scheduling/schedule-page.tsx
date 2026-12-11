@@ -38,7 +38,9 @@ import { useMemo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage } from "../lib/http.ts";
+import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage,
+  toStaticMessage,
+} from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
 /** Reasons the scheduler can leave a work order unplaced. Mirrors 042/043. */
@@ -629,7 +631,7 @@ export function createScheduleLoader(options: ScheduleLoaderOptions): ScheduleLo
         message:
           typeof record.message === "string" && record.message !== ""
             ? record.message
-            : toDisplayMessage({ kind } as unknown),
+            : toStaticMessage(kind),
         requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
         retryable: response.status >= 500,
       });
