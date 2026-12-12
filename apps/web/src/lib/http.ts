@@ -119,6 +119,9 @@ export interface HttpClient {
     path: string,
     options?: RequestOptions,
   ): Promise<RequestResult<T>>;
+  /** 项目外路径（项目列表、建项目、实例目录…）：不加 `/projects/{id}` 前缀。 */
+  topLevelRequest<T = unknown>(path: string, options?: RequestOptions): Promise<T>;
+  tryTopLevelRequest<T = unknown>(path: string, options?: RequestOptions): Promise<RequestResult<T>>;
 }
 
 const STATUS_FALLBACK_CODE: Readonly<Record<number, ErrorCode>> = {
@@ -376,8 +379,20 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
     requestId: string | null;
   }
 
-  async function send<T>(projectId: string, path: string, options: RequestOptions = {}): Promise<Sent<T>> {
-    const id = assertProjectId(projectId);
+  /**
+   * `projectId` 为 `null` 表示这是一条**项目外**路径（项目列表、建项目、
+   * 实例目录……），此时不加 `/projects/{id}` 前缀。
+   *
+   * 这些接口此前各自手写裸 `fetch`，理由是 `createHttpClient` 只认项目内路径 ——
+   * 那确实是它的限制，但代价是它们全都**没有超时、没有取消、没有统一的错误
+   * 分类**：断了网就是一个裸 `TypeError`，各页面自己猜它算哪种失败。
+   */
+  async function send<T>(
+    projectId: string | null,
+    path: string,
+    options: RequestOptions = {},
+  ): Promise<Sent<T>> {
+    const id = projectId === null ? null : assertProjectId(projectId);
     assertRelativePath(path);
 
     const hasBody = options.body !== undefined;
@@ -392,7 +407,10 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
       }
     }
 
-    const target = buildQuery(options.query, `${basePrefix}/projects/${encodeURIComponent(id)}${path}`);
+    const target = buildQuery(
+      options.query,
+      id === null ? `${basePrefix}${path}` : `${basePrefix}/projects/${encodeURIComponent(id)}${path}`,
+    );
 
     const headers: Record<string, string> = { accept: "application/json" };
     const token = getAccessToken?.();
@@ -487,6 +505,22 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
     ): Promise<RequestResult<T>> {
       try {
         const sent = await send<T>(projectId, path, options);
+        return { ok: true, data: sent.data, status: sent.status, requestId: sent.requestId };
+      } catch (error) {
+        if (!isApiRequestError(error)) throw error;
+        return { ok: false, error, status: error.status, requestId: error.requestId };
+      }
+    },
+    async topLevelRequest<T = unknown>(path: string, options?: RequestOptions): Promise<T> {
+      const sent = await send<T>(null, path, options);
+      return sent.data;
+    },
+    async tryTopLevelRequest<T = unknown>(
+      path: string,
+      options?: RequestOptions,
+    ): Promise<RequestResult<T>> {
+      try {
+        const sent = await send<T>(null, path, options);
         return { ok: true, data: sent.data, status: sent.status, requestId: sent.requestId };
       } catch (error) {
         if (!isApiRequestError(error)) throw error;

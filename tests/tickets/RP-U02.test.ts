@@ -66,6 +66,33 @@ describe("RP-U02 request shape", () => {
     expect(stub.calls[0]?.init.method).toBe("GET");
   });
 
+  it("sends a top-level path without a project segment", async () => {
+    // 项目列表、建项目、实例目录这些发生在「选定项目之前」，路径里没有
+    // `/projects/{id}`。此前它们各自手写裸 `fetch`，代价是**没有超时、没有
+    // 取消、没有统一的错误分类** —— 断了网就是一个裸 TypeError。
+    const stub = stubFetch(() => jsonResponse({ items: [] }));
+    const client = createHttpClient({ fetch: stub.fetch });
+
+    await client.topLevelRequest("/projects");
+    expect(stub.calls[0]?.url).toBe(`${DEFAULT_BASE_PREFIX}/projects`);
+
+    await client.topLevelRequest("/harness/instances", { query: { kind: "codex" } });
+    expect(stub.calls[1]?.url).toBe(`${DEFAULT_BASE_PREFIX}/harness/instances?kind=codex`);
+  });
+
+  it("classifies a top-level failure the same way as a project one", async () => {
+    // 走同一个 client 之后，项目外请求也能拿到 ApiRequestError 的分类与文案，
+    // 而不是各页面自己猜「这个 TypeError 算哪种失败」。
+    const stub = stubFetch(() => errorResponse(503, "HARNESS_UNAVAILABLE"));
+    const client = createHttpClient({ fetch: stub.fetch });
+
+    const result = await client.tryTopLevelRequest("/harness/instances");
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unreachable");
+    expect(result.error.kind).toBe("unavailable");
+    expect(result.error.retryable).toBe(true);
+  });
+
   it("accepts a different prefix from configuration and nothing else", async () => {
     const stub = stubFetch(() => jsonResponse({}));
     const client = createHttpClient({ fetch: stub.fetch, basePrefix: "/internal/api/v2/" });

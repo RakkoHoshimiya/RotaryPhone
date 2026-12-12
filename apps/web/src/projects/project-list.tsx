@@ -21,6 +21,7 @@ import { useInfiniteQuery, useQueryClient, type QueryClient } from "@tanstack/re
 import {
   ApiRequestError,
   DEFAULT_BASE_PREFIX,
+  createHttpClient,
   isApiRequestError,
   toDisplayMessage,
   toStaticMessage,
@@ -123,45 +124,20 @@ export function createProjectListLoader(options: ProjectListLoaderOptions = {}):
     const size = Number.isInteger(requested) && requested > 0 ? requested : limit;
     const search = new URLSearchParams({ limit: String(size) });
     if (cursor !== null && cursor !== "") search.set("cursor", cursor);
-    const headers: Record<string, string> = { accept: "application/json" };
-    const token = options.getAccessToken?.();
-    if (typeof token === "string" && token !== "") headers.authorization = `Bearer ${token}`;
-
-    const response = await fetchImpl(`${basePrefix}/projects?${search.toString()}`, {
-      method: "GET",
-      headers,
-      credentials: "same-origin",
+    // 走 `createHttpClient` 的顶层方法。
+    //
+    // 这里原来手写了一遍「拼 URL、带 token、解析 JSON、按状态码分类」——
+    // 而那正是 `createHttpClient` 已有的逻辑，唯一的差别是它只认项目内路径。
+    // 手写的这一份**没有超时**：断网的请求会一直挂着，而不是在默认时限后
+    // 变成一个可重试的 `timeout`。
+    const client = createHttpClient({
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.getAccessToken === undefined ? {} : { getAccessToken: options.getAccessToken }),
+      ...(options.basePrefix === undefined ? {} : { basePrefix: options.basePrefix }),
     });
-    const requestId = response.headers.get("x-request-id");
-    const text = await response.text();
-    let body: unknown;
-    try {
-      body = text.trim() === "" ? undefined : JSON.parse(text);
-    } catch {
-      body = undefined;
-    }
-    if (!response.ok) {
-      const record = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-      const kind =
-        response.status === 401
-          ? "unauthenticated"
-          : response.status === 403
-            ? "forbidden"
-            : response.status >= 500
-              ? "server"
-              : "unknown";
-      throw new ApiRequestError({
-        code: typeof record.code === "string" ? (record.code as never) : "INTERNAL",
-        status: response.status,
-        kind,
-        message:
-          typeof record.message === "string" && record.message !== ""
-            ? record.message
-            : toStaticMessage(kind),
-        requestId: typeof record.requestId === "string" ? record.requestId : requestId,
-        retryable: response.status >= 500,
-      });
-    }
+    const query: Record<string, string> = { limit: String(size) };
+    if (cursor !== null && cursor !== "") query["cursor"] = cursor;
+    const body = await client.topLevelRequest<unknown>("/projects", { query });
     return normalizePage(body);
   };
 }
