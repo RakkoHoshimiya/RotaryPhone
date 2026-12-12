@@ -624,6 +624,9 @@ export async function getWorkOrder(
   return toWorkOrder(row);
 }
 
+/** 一次最多返回多少张工单；见 `listWorkOrders` 里的说明。 */
+const LIST_WORK_ORDERS_MAX = 500;
+
 export async function listWorkOrders(
   deps: WorkOrderDeps,
   principal: Principal,
@@ -648,8 +651,16 @@ export async function listWorkOrders(
     params.push(query.state);
     clauses.push(`state = $${params.length}`);
   }
+  // 加一个硬上限。这个函数目前没有 HTTP 路由暴露（只有测试调用），但它是
+  // 「按条件列工单」的唯一入口，一旦接线就是一个无界查询：一个跑了半年的项目
+  // 有几千张工单，一次全取会把结果集和内存一起撑起来。
+  //
+  // 上限而不是分页：调用方没有 cursor 的概念，凭空加一个会改变返回类型。
+  // 需要翻页的调用方应当用带 cursor 的列表接口，而不是这个。
+  params.push(LIST_WORK_ORDERS_MAX);
   const result: QueryResult<WorkOrderRow> = await deps.pool.query<WorkOrderRow>(
-    `SELECT ${WORK_ORDER_COLUMNS} FROM work_orders WHERE ${clauses.join(" AND ")} ORDER BY number ASC`,
+    `SELECT ${WORK_ORDER_COLUMNS} FROM work_orders WHERE ${clauses.join(" AND ")}
+      ORDER BY number ASC LIMIT $${params.length}`,
     params,
   );
   return result.rows.map(toWorkOrder);

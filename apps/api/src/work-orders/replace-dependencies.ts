@@ -270,12 +270,22 @@ export async function replaceDependencies(
           projectId,
           orderId,
         ]);
-        for (const entry of proposed) {
+        // 一条 `UNNEST` 代替逐条 INSERT。整段在项目行锁之内，一条边一次往返
+        // 会把锁持有时间拉成线性的；边集本来就是个数组，分列展开一次写最直白。
+        if (proposed.length > 0) {
           await client.query(
             `INSERT INTO work_order_dependencies
                (project_id, work_order_id, depends_on_id, required_artifacts, created_by, created_at)
-             VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
-            [projectId, orderId, entry.dependsOnId, JSON.stringify(entry.requiredArtifacts ?? []), principal.id, now],
+             SELECT $1::uuid, $2::uuid, d.depends_on_id, d.required_artifacts, $4::text, $5::timestamptz
+               FROM unnest($3::uuid[], $6::jsonb[]) AS d(depends_on_id, required_artifacts)`,
+            [
+              projectId,
+              orderId,
+              proposed.map((entry) => entry.dependsOnId),
+              principal.id,
+              now,
+              proposed.map((entry) => JSON.stringify(entry.requiredArtifacts ?? [])),
+            ],
           );
         }
 
