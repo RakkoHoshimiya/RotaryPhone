@@ -31,8 +31,8 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { useInfiniteQuery, type QueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage,
-  toStaticMessage,
+import { ApiRequestError, DEFAULT_BASE_PREFIX, createHttpClient, isApiRequestError,
+  toDisplayMessage, toStaticMessage,
 } from "../lib/http.ts";
 import type { ShellRoute } from "../shell.tsx";
 
@@ -250,61 +250,32 @@ export interface FeatureListLoaderOptions {
 export function createFeatureListLoader(options: FeatureListLoaderOptions): FeatureListLoader {
   const projectId = typeof options.projectId === "string" ? options.projectId.trim() : "";
   if (projectId === "") throw new TypeError("feature list loader needs a projectId");
-  const basePrefix = (options.basePrefix ?? DEFAULT_BASE_PREFIX).replace(/\/+$/, "") || "/";
-  const fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const defaultLimit = options.limit ?? FEATURE_LIST_PAGE_SIZE;
+  const client = createHttpClient({
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.getAccessToken === undefined ? {} : { getAccessToken: options.getAccessToken }),
+    ...(options.basePrefix === undefined ? {} : { basePrefix: options.basePrefix }),
+  });
 
   return async (query) => {
     // Every page of one infinite query must use the same size, or the keyset
     // cursor skips rows; the caller's size therefore wins and the loader's is
     // only the fallback.
     const size = Number.isInteger(query.limit) && query.limit > 0 ? query.limit : defaultLimit;
-    const search = new URLSearchParams({ limit: String(size) });
-    if (query.q !== "") search.set("q", query.q);
-    if (query.ownerId !== null) search.set("ownerId", query.ownerId);
-    if (query.milestoneId !== null) search.set("milestoneId", query.milestoneId);
-    if (query.cursor !== null) search.set("cursor", query.cursor);
 
-    const headers: Record<string, string> = { accept: "application/json" };
-    const token = options.getAccessToken?.();
-    if (typeof token === "string" && token !== "") headers.authorization = `Bearer ${token}`;
+    // 查询串仍在这里组装（与解析器放在一起，两边必须对 `milestone=none` 和
+    // 「哪些参数省略」达成一致），只是把**发送**交给 `createHttpClient`。
+    //
+    // 原来整段手写：拼 URL、带 token、解析 JSON、按状态码分类。这份副本
+    // **没有超时** —— 断网的请求会一直挂着，而不是变成一个可重试的 `timeout`。
+    // `buildQuery` 跳过 null/undefined，正好就是这里「省略」的语义。
+    const params: Record<string, string> = { limit: String(size) };
+    if (query.q !== "") params["q"] = query.q;
+    if (query.ownerId !== null) params["ownerId"] = query.ownerId;
+    if (query.milestoneId !== null) params["milestoneId"] = query.milestoneId;
+    if (query.cursor !== null) params["cursor"] = query.cursor;
 
-    const response = await fetchImpl(
-      `${basePrefix}/projects/${encodeURIComponent(projectId)}/features?${search.toString()}`,
-      { method: "GET", headers, credentials: "same-origin" },
-    );
-    const headerRequestId = response.headers.get("x-request-id");
-    const text = await response.text();
-    let body: unknown;
-    try {
-      body = text.trim() === "" ? undefined : JSON.parse(text);
-    } catch {
-      body = undefined;
-    }
-    if (!response.ok) {
-      const record = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-      const kind =
-        response.status === 401
-          ? "unauthenticated"
-          : response.status === 403
-            ? "forbidden"
-            : response.status === 422
-              ? "invalid"
-              : response.status >= 500
-                ? "server"
-                : "unknown";
-      throw new ApiRequestError({
-        code: typeof record.code === "string" ? (record.code as never) : "INTERNAL",
-        status: response.status,
-        kind,
-        message:
-          typeof record.message === "string" && record.message !== ""
-            ? record.message
-            : toStaticMessage(kind),
-        requestId: typeof record.requestId === "string" ? record.requestId : headerRequestId,
-        retryable: response.status >= 500,
-      });
-    }
+    const body = await client.projectRequest<unknown>(projectId, "/features", { query: params });
     return normalizeFeatureListPage(body);
   };
 }

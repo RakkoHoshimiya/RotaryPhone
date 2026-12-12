@@ -21,7 +21,13 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
-import { ApiRequestError, DEFAULT_BASE_PREFIX, isApiRequestError, toDisplayMessage } from "../lib/http.ts";
+import {
+  ApiRequestError,
+  DEFAULT_BASE_PREFIX,
+  createHttpClient,
+  isApiRequestError,
+  toDisplayMessage,
+} from "../lib/http.ts";
 import { PROJECT_LIST_QUERY_KEY, projectPath } from "./project-list.tsx";
 import type { ShellRoute } from "../shell.tsx";
 
@@ -157,70 +163,33 @@ export function createProjectCreator(
     idempotencyKey?: () => string;
   } = {},
 ): ProjectCreator {
-  const basePrefix = (options.basePrefix ?? DEFAULT_BASE_PREFIX).replace(/\/+$/, "") || "/";
-  const fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const client = createHttpClient({
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.getAccessToken === undefined ? {} : { getAccessToken: options.getAccessToken }),
+    ...(options.basePrefix === undefined ? {} : { basePrefix: options.basePrefix }),
+  });
 
   return async (draft) => {
-    const headers: Record<string, string> = {
-      accept: "application/json",
-      "content-type": "application/json",
-    };
-    const token = options.getAccessToken?.();
-    if (typeof token === "string" && token !== "") headers.authorization = `Bearer ${token}`;
+    // 幂等键由调用方提供（重试时必须复用同一个键，否则会建出两个项目）。
+    // `createHttpClient` 的 `idempotencyKey` 是同一个语义，且它会拒绝把键
+    // 用在非写请求上 —— 这里正是 POST。
     const key = options.idempotencyKey?.();
-    if (key !== undefined && key !== "") headers["idempotency-key"] = key;
-
-    const response = await fetchImpl(`${basePrefix}/projects`, {
+    const body = await client.topLevelRequest<unknown>("/projects", {
       method: "POST",
-      headers,
-      credentials: "same-origin",
-      body: JSON.stringify({
-        name: draft.name,
-        slug: draft.slug,
-        timeZone: draft.timeZone,
-      }),
+      body: { name: draft.name, slug: draft.slug, timeZone: draft.timeZone },
+      ...(key === undefined || key === "" ? {} : { idempotencyKey: key }),
     });
-    const requestId = response.headers.get("x-request-id");
-    const text = await response.text();
-    let body: unknown;
-    try {
-      body = text.trim() === "" ? undefined : JSON.parse(text);
-    } catch {
-      body = undefined;
-    }
-    if (!response.ok) {
-      const record = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-      const code = typeof record.code === "string" ? (record.code as never) : "INTERNAL";
-      const kind =
-        response.status === 401
-          ? "unauthenticated"
-          : response.status === 403
-            ? "forbidden"
-            : response.status === 409
-              ? "conflict"
-              : response.status === 422
-                ? "invalid"
-                : response.status >= 500
-                  ? "server"
-                  : "unknown";
-      throw new ApiRequestError({
-        code,
-        status: response.status,
-        kind,
-        message: typeof record.message === "string" && record.message !== "" ? record.message : "创建项目失败。",
-        requestId: typeof record.requestId === "string" ? record.requestId : requestId,
-        details: record.details,
-        retryable: response.status >= 500,
-      });
-    }
+
     const project = unwrapProject(body);
     if (project === null) {
+      // 这一条 client 表达不了：2xx 但响应体不完整。它不是请求失败，
+      // 而是「服务答了一个不认识的形状」，必须单独说出来。
       throw new ApiRequestError({
         code: "UNPARSEABLE_RESPONSE",
-        status: response.status,
+        status: 200,
         kind: "unknown",
         message: "服务返回的项目信息不完整。",
-        requestId,
+        requestId: null,
         retryable: false,
       });
     }
